@@ -1,0 +1,341 @@
+package common
+
+import (
+	"fmt"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/goccy/go-json"
+)
+
+// StructToMap converts any struct to map[string]any using JSON marshal/unmarshal
+func StructToMap[T any](v T) (map[string]any, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+
+	var result map[string]any
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, err
+	}
+
+	return result, nil
+}
+
+func BuildURL(api, path, query string) string {
+	b := getBuilder()
+	defer putBuilder(b)
+
+	b.WriteString(api)
+	b.WriteString(path)
+
+	if query != "" {
+		b.WriteByte('?')
+		b.WriteString(query)
+	}
+
+	return b.String()
+}
+
+func SortKeys(params map[string]any) []string {
+	switch len(params) {
+	case 0:
+		return []string{}
+	case 1:
+		for k := range params {
+			return []string{k}
+		}
+	}
+
+	keys := make([]string, len(params))
+
+	i := 0
+	for k := range params {
+		keys[i] = k
+		i++
+	}
+
+	sort.Strings(keys)
+	return keys
+}
+
+func BuildQueryParams(keys []string, params map[string]any) string {
+	if len(keys) == 0 {
+		return ""
+	}
+
+	b := getBuilder()
+	defer putBuilder(b)
+
+	for _, k := range keys {
+		val := params[k]
+		if val == nil {
+			continue
+		}
+
+		// 타입 스위치로 슬라이스 여부 판단
+		switch v := val.(type) {
+		case []string:
+			for _, s := range v {
+				appendKeyValue(b, k, s)
+			}
+		case []int:
+			for _, n := range v {
+				appendKeyValue(b, k, strconv.Itoa(n))
+			}
+		case []int64:
+			for _, n := range v {
+				appendKeyValue(b, k, strconv.FormatInt(n, 10))
+			}
+		case []float64:
+			for _, f := range v {
+				// 'f', -1 은 가장 정밀하면서도 불필요한 0을 제거한 포맷입니다.
+				appendKeyValue(b, k, strconv.FormatFloat(f, 'f', -1, 64))
+			}
+		case []bool:
+			for _, boolVal := range v {
+				appendKeyValue(b, k, strconv.FormatBool(boolVal))
+			}
+		case []any:
+			// 만약 데이터 소스가 map[string]any라 슬라이스 내부도 any일 경우를 대비
+			for _, item := range v {
+				if item == nil {
+					continue
+				}
+				appendKeyValue(b, k, queryValueString(item))
+			}
+
+		default:
+			appendKeyValue(b, k, queryValueString(v))
+		}
+	}
+
+	return b.String()
+}
+
+func queryValueString(v any) string {
+	switch tv := v.(type) {
+	case string:
+		return tv
+	case int:
+		return strconv.Itoa(tv)
+	case int8:
+		return strconv.FormatInt(int64(tv), 10)
+	case int16:
+		return strconv.FormatInt(int64(tv), 10)
+	case int32:
+		return strconv.FormatInt(int64(tv), 10)
+	case int64:
+		return strconv.FormatInt(tv, 10)
+	case uint:
+		return strconv.FormatUint(uint64(tv), 10)
+	case uint8:
+		return strconv.FormatUint(uint64(tv), 10)
+	case uint16:
+		return strconv.FormatUint(uint64(tv), 10)
+	case uint32:
+		return strconv.FormatUint(uint64(tv), 10)
+	case uint64:
+		return strconv.FormatUint(tv, 10)
+	case uintptr:
+		return strconv.FormatUint(uint64(tv), 10)
+	case float64:
+		return strconv.FormatFloat(tv, 'f', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(tv), 'f', -1, 32)
+	case bool:
+		return strconv.FormatBool(tv)
+	default:
+		return fmt.Sprint(tv)
+	}
+}
+
+func appendKeyValue(b *strings.Builder, key, value string) {
+	if b.Len() > 0 {
+		b.WriteByte('&')
+	}
+	b.WriteString(escapeQueryKey(key))
+	b.WriteByte('=')
+	b.WriteString(escapeQueryValue(value))
+}
+
+func escapeQueryValue(value string) string {
+	escaped := url.QueryEscape(value)
+	return strings.ReplaceAll(escaped, "+", "%20")
+}
+
+func escapeQueryKey(key string) string {
+	escaped := escapeQueryValue(key)
+	escaped = strings.ReplaceAll(escaped, "%5B", "[")
+	escaped = strings.ReplaceAll(escaped, "%5D", "]")
+	return escaped
+}
+
+func BuildBodyParams(keys []string, params map[string]any) (string, error) {
+	if len(keys) == 0 {
+		return "", nil
+	}
+
+	b := getBuilder() // 앞서 만든 sync.Pool 사용
+	defer putBuilder(b)
+
+	b.WriteByte('{')
+	first := true
+
+	for _, k := range keys {
+		val := params[k]
+		if val == nil {
+			continue
+		}
+
+		if !first {
+			b.WriteByte(',')
+		}
+
+		// 1. Key 작성
+		b.WriteByte('"')
+		b.WriteString(k)
+		b.WriteString("\":")
+
+		// 2. Value 작성 (타입별 최적화)
+		if err := writeJSONValue(b, val); err != nil {
+			return "", err
+		}
+
+		first = false
+	}
+
+	b.WriteByte('}')
+	return b.String(), nil
+}
+
+func writeJSONValue(b *strings.Builder, val any) error {
+	switch v := val.(type) {
+	case string:
+		writeEscapedString(b, v) // 이스케이프 로직 적용
+		return nil
+	case int:
+		b.WriteString(strconv.Itoa(v))
+		return nil
+	case int64:
+		b.WriteString(strconv.FormatInt(v, 10))
+		return nil
+	case float64:
+		b.WriteString(strconv.FormatFloat(v, 'f', -1, 64))
+		return nil
+	case bool:
+		b.WriteString(strconv.FormatBool(v))
+		return nil
+
+	case []string:
+		b.WriteByte('[')
+		for i, s := range v {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeEscapedString(b, s) // 슬라이스 내부 문자열도 이스케이프
+		}
+		b.WriteByte(']')
+		return nil
+
+	case []int:
+		b.WriteByte('[')
+		for i, n := range v {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(strconv.Itoa(n))
+		}
+		b.WriteByte(']')
+		return nil
+
+	case []int64:
+		b.WriteByte('[')
+		for i, n := range v {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(strconv.FormatInt(n, 10))
+		}
+		b.WriteByte(']')
+		return nil
+
+	case []float64:
+		b.WriteByte('[')
+		for i, f := range v {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(strconv.FormatFloat(f, 'f', -1, 64))
+		}
+		b.WriteByte(']')
+		return nil
+
+	case []bool:
+		b.WriteByte('[')
+		for i, bv := range v {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(strconv.FormatBool(bv))
+		}
+		b.WriteByte(']')
+		return nil
+
+	case []any:
+		b.WriteByte('[')
+		for i, item := range v {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			if err := writeJSONValue(b, item); err != nil {
+				return err
+			}
+		}
+		b.WriteByte(']')
+		return nil
+
+	default:
+		// 복잡한 구조체나 맵은 표준 라이브러리로 안전하게 처리 (Fallback)
+		res, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		b.Write(res)
+		return nil
+	}
+}
+
+// JSON 문자열 이스케이프 핵심 함수
+const lowerHex = "0123456789abcdef"
+
+func writeEscapedString(b *strings.Builder, s string) {
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if c < 0x20 {
+				b.WriteString(`\u00`)
+				b.WriteByte(lowerHex[c>>4])
+				b.WriteByte(lowerHex[c&0x0f])
+			} else {
+				b.WriteByte(c)
+			}
+		}
+	}
+	b.WriteByte('"')
+}

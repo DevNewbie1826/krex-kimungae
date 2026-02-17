@@ -1,0 +1,16 @@
+# Local environment/state
+.env
+.omc
+.sisyphus
+
+# Generated artifacts
+coverage.out
+
+# Local-only paths
+*.sh
+docs
+md
+scripts
+
+# OS artifacts
+.DS_Store
