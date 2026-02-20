@@ -1,4 +1,4 @@
-module github.com/devNewbie1826/krex
+module github.com/DevNewbie1826/krex
 
 go 1.26.0
 
