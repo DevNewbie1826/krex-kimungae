@@ -62,8 +62,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/devNewbie1826/krex/pkg/common"
-	"github.com/devNewbie1826/krex/pkg/upbit"
+	"github.com/DevNewbie1826/krex/pkg/common"
+	"github.com/DevNewbie1826/krex/pkg/upbit"
 )
 
 func main() {
@@ -106,7 +106,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/devNewbie1826/krex/pkg/ws"
+	"github.com/DevNewbie1826/krex/pkg/ws"
 )
 
 func main() {

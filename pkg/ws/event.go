@@ -3,7 +3,7 @@ package ws
 import (
 	"errors"
 
-	"github.com/devNewbie1826/krex/pkg/ws/bytebufferpool"
+	"github.com/DevNewbie1826/krex/pkg/ws/bytebufferpool"
 	"github.com/lxzan/gws"
 )
 

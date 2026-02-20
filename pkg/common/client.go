@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/devNewbie1826/krex/pkg/common/gzipclient"
+	"github.com/DevNewbie1826/krex/pkg/common/gzipclient"
 	"github.com/goccy/go-json"
 )
 

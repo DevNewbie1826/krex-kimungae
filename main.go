@@ -7,8 +7,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/devNewbie1826/krex/pkg/bithumb"
-	"github.com/devNewbie1826/krex/pkg/upbit"
+	"github.com/DevNewbie1826/krex/pkg/bithumb"
+	"github.com/DevNewbie1826/krex/pkg/upbit"
 	"github.com/joho/godotenv"
 )
 

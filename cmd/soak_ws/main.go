@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/devNewbie1826/krex/pkg/ws"
+	"github.com/DevNewbie1826/krex/pkg/ws"
 	"github.com/lxzan/gws"
 )
 

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/devNewbie1826/krex/pkg/common"
+	"github.com/DevNewbie1826/krex/pkg/common"
 	"github.com/goccy/go-json"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
