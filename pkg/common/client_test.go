@@ -1,6 +1,7 @@
 package common
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -399,5 +400,291 @@ func TestDoQuery_ContextDeadlineExceeded(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "deadline") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+type nopGetBodyReader struct {
+	data []byte
+	pos  int
+}
+
+func (r *nopGetBodyReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.data) {
+		return 0, io.EOF
+	}
+
+	n := copy(p, r.data[r.pos:])
+	r.pos += n
+	return n, nil
+}
+
+func TestBaseClient_DebugOff_NoLogs(t *testing.T) {
+	var logs bytes.Buffer
+	client := &BaseClient{
+		HttpClient: newHTTPClient(func(req *http.Request) (*http.Response, error) {
+			return newResponse(http.StatusNoContent, ""), nil
+		}),
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.test/v1/health", nil)
+	if err != nil {
+		t.Fatalf("request create failed: %v", err)
+	}
+
+	err = client.send(req, nil)
+	if err != nil {
+		t.Fatalf("send returned error: %v", err)
+	}
+
+	if got := logs.String(); got != "" {
+		t.Fatalf("unexpected debug logs when debug is off: %q", got)
+	}
+}
+
+func TestBaseClient_DebugOn_LogsRequestAndResponseMeta(t *testing.T) {
+	var logs bytes.Buffer
+	res := newResponse(http.StatusOK, `{"ok":true}`)
+	res.Status = "200 OK"
+	res.Header.Set("Content-Type", "application/json")
+	client := &BaseClient{
+		debugWriter: &logs,
+		HttpClient: newHTTPClient(func(req *http.Request) (*http.Response, error) {
+			if req.Method != http.MethodGet {
+				t.Fatalf("method mismatch: got=%s", req.Method)
+			}
+			if req.URL.String() != "https://api.test/v1/orders?x=1" {
+				t.Fatalf("request url mismatch: got=%s", req.URL.String())
+			}
+			if req.Header.Get("X-Debug") != "enabled" {
+				t.Fatalf("header mismatch: got=%q", req.Header.Get("X-Debug"))
+			}
+
+			return res, nil
+		}),
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.test/v1/orders?x=1", nil)
+	if err != nil {
+		t.Fatalf("request create failed: %v", err)
+	}
+	req.Header.Set("X-Debug", "enabled")
+
+	err = client.send(req, nil)
+	if err != nil {
+		t.Fatalf("send returned error: %v", err)
+	}
+
+	got := logs.String()
+	if !strings.Contains(got, "[REQUEST] GET https://api.test/v1/orders?x=1") {
+		t.Fatalf("missing request log: %q", got)
+	}
+	if !strings.Contains(got, "[REQUEST] Headers:") {
+		t.Fatalf("missing request headers log: %q", got)
+	}
+	if !strings.Contains(got, "[RESPONSE] 200 OK") {
+		t.Fatalf("missing response log: %q", got)
+	}
+	if !strings.Contains(got, "[RESPONSE] Headers:") {
+		t.Fatalf("missing response headers log: %q", got)
+	}
+	if !strings.Contains(got, "Content-Type: application/json") {
+		t.Fatalf("missing response content-type log: %q", got)
+	}
+	if !strings.Contains(got, `"ok":true`) {
+		t.Fatalf("missing response body preview: %q", got)
+	}
+}
+
+func TestBaseClient_DebugOn_MasksSensitiveHeaders(t *testing.T) {
+	var logs bytes.Buffer
+	res := newResponse(http.StatusOK, `{"ok":true}`)
+	res.Status = "200 OK"
+	res.Header.Set("Content-Type", "application/json")
+	res.Header.Set("Set-Cookie", "session=abc")
+	res.Header.Set("X-Secret", "top-secret")
+
+	client := &BaseClient{
+		debugWriter: &logs,
+		HttpClient: newHTTPClient(func(req *http.Request) (*http.Response, error) {
+			if req.Header.Get("X-Api-Key") != "key-abc" {
+				t.Fatalf("api key header mismatch: got=%q", req.Header.Get("X-Api-Key"))
+			}
+			if req.Header.Get("Authorization") != "Bearer token" {
+				t.Fatalf("authorization header mismatch: got=%q", req.Header.Get("Authorization"))
+			}
+			if req.Header.Get("Cookie") != "k=v" {
+				t.Fatalf("cookie header mismatch: got=%q", req.Header.Get("Cookie"))
+			}
+			if req.Header.Get("X-My-Token") != "value" {
+				t.Fatalf("token header mismatch: got=%q", req.Header.Get("X-My-Token"))
+			}
+			if req.Header.Get("X-Normal") != "visible" {
+				t.Fatalf("normal header mismatch: got=%q", req.Header.Get("X-Normal"))
+			}
+
+			return res, nil
+		}),
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://api.test/v1/orders", strings.NewReader(`{"a":1}`))
+	if err != nil {
+		t.Fatalf("request create failed: %v", err)
+	}
+	req.Header.Set("X-Api-Key", "key-abc")
+	req.Header.Set("Authorization", "Bearer token")
+	req.Header.Set("Cookie", "k=v")
+	req.Header.Set("X-My-Token", "value")
+	req.Header.Set("X-Normal", "visible")
+
+	err = client.send(req, nil)
+	if err != nil {
+		t.Fatalf("send returned error: %v", err)
+	}
+
+	got := logs.String()
+	if !strings.Contains(got, "  Authorization: [redacted]") {
+		t.Fatalf("authorization not redacted: %q", got)
+	}
+	if !strings.Contains(got, "  X-Api-Key: [redacted]") {
+		t.Fatalf("api key not redacted: %q", got)
+	}
+	if !strings.Contains(got, "  Cookie: [redacted]") {
+		t.Fatalf("cookie not redacted: %q", got)
+	}
+	if !strings.Contains(got, "  X-My-Token: [redacted]") {
+		t.Fatalf("token not redacted: %q", got)
+	}
+	if !strings.Contains(got, "  X-Normal: visible") {
+		t.Fatalf("normal header changed unexpectedly: %q", got)
+	}
+	if !strings.Contains(got, "  Set-Cookie: [redacted]") {
+		t.Fatalf("response sensitive header not redacted: %q", got)
+	}
+	if !strings.Contains(got, "  X-Secret: [redacted]") {
+		t.Fatalf("response secret not redacted: %q", got)
+	}
+}
+
+func TestBaseClient_DebugOn_Non2xx_PreservesErrorDecoderBehavior(t *testing.T) {
+	var logs bytes.Buffer
+	expected := errors.New("decoded business error")
+
+	client := &BaseClient{
+		debugWriter: &logs,
+		HttpClient: newHTTPClient(func(req *http.Request) (*http.Response, error) {
+			res := newResponse(http.StatusBadRequest, `{"error":"bad"}`)
+			res.Status = "400 Bad Request"
+			return res, nil
+		}),
+		ErrorDecoder: func(r io.Reader, statusCode int) (bool, error) {
+			if statusCode != http.StatusBadRequest {
+				t.Fatalf("unexpected status in decoder: %d", statusCode)
+			}
+			return true, expected
+		},
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.test/v1/orders", nil)
+	if err != nil {
+		t.Fatalf("request create failed: %v", err)
+	}
+
+	err = client.send(req, nil)
+	if !errors.Is(err, expected) {
+		t.Fatalf("expected decoder error, got=%v", err)
+	}
+	if !strings.Contains(logs.String(), "[RESPONSE] 400 Bad Request") {
+		t.Fatalf("debug response logs missing for non-2xx path: %q", logs.String())
+	}
+}
+
+func TestBaseClient_DebugOn_TransportError_NoPanic(t *testing.T) {
+	var logs bytes.Buffer
+	transportErr := errors.New("transport unavailable")
+
+	client := &BaseClient{
+		debugWriter: &logs,
+		HttpClient: newHTTPClient(func(req *http.Request) (*http.Response, error) {
+			return nil, transportErr
+		}),
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.test/v1/transport", nil)
+	if err != nil {
+		t.Fatalf("request create failed: %v", err)
+	}
+
+	err = client.send(req, nil)
+	if err == nil {
+		t.Fatal("expected transport error")
+	}
+	if !strings.Contains(err.Error(), "API 요청 실패") {
+		t.Fatalf("unexpected send error: %v", err)
+	}
+
+	got := logs.String()
+	if !strings.Contains(got, "[REQUEST] GET https://api.test/v1/transport") {
+		t.Fatalf("request log missing on transport error: %q", got)
+	}
+	if strings.Contains(got, "[RESPONSE]") {
+		t.Fatalf("response log should not be written when transport errors: %q", got)
+	}
+}
+
+func TestBaseClient_DebugOn_NoContent_204_NoPanic(t *testing.T) {
+	var logs bytes.Buffer
+	client := &BaseClient{
+		debugWriter: &logs,
+		HttpClient: newHTTPClient(func(req *http.Request) (*http.Response, error) {
+			res := newResponse(http.StatusNoContent, "")
+			res.Status = "204 No Content"
+			return res, nil
+		}),
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodDelete, "https://api.test/v1/no-content", nil)
+	if err != nil {
+		t.Fatalf("request create failed: %v", err)
+	}
+
+	err = client.send(req, nil)
+	if err != nil {
+		t.Fatalf("send returned error: %v", err)
+	}
+
+	if !strings.Contains(logs.String(), "[REQUEST] DELETE https://api.test/v1/no-content") {
+		t.Fatalf("missing request debug log: %q", logs.String())
+	}
+	if !strings.Contains(logs.String(), "[RESPONSE] 204 No Content") {
+		t.Fatalf("missing response debug log: %q", logs.String())
+	}
+}
+
+func TestBaseClient_DebugOn_RequestBodyNil_GetBodySkipsSafePath(t *testing.T) {
+	var logs bytes.Buffer
+	client := &BaseClient{
+		debugWriter: &logs,
+		HttpClient: newHTTPClient(func(req *http.Request) (*http.Response, error) {
+			return newResponse(http.StatusOK, `{"ok":true}`), nil
+		}),
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://api.test/v1/body", &nopGetBodyReader{data: []byte(`{"secret":"token"`)})
+	if err != nil {
+		t.Fatalf("request create failed: %v", err)
+	}
+	req.GetBody = nil
+
+	err = client.send(req, nil)
+	if err != nil {
+		t.Fatalf("send returned error: %v", err)
+	}
+
+	got := logs.String()
+	if strings.Contains(got, `"secret":"token"`) {
+		t.Fatalf("request body should not be logged, but found in logs: %q", got)
+	}
+	if !strings.Contains(got, "[REQUEST] POST https://api.test/v1/body") {
+		t.Fatalf("missing request log: %q", got)
 	}
 }

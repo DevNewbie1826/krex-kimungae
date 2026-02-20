@@ -8,10 +8,13 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/devNewbie1826/krex/pkg/common/gzipclient"
 	"github.com/goccy/go-json"
 )
+
+const defaultDebugBodyPreviewSize = 2048
 
 type BaseClient struct {
 	BaseUrl      string
@@ -21,21 +24,39 @@ type BaseClient struct {
 	HttpClient   *http.Client
 	Signer       Signer
 	ErrorDecoder ErrorDecoder
+
+	debugWriter          io.Writer
+	debugBodyPreviewSize int
 }
 
 type Signer func(bc *BaseClient, keys []string, params map[string]any, req *http.Request) error
 type ErrorDecoder func(r io.Reader, statusCode int) (matched bool, err error)
 
-func NewClient(baseUrl, apiKey, apiSecretKey, passphrase string, signer Signer, decodeError ErrorDecoder) *BaseClient {
-	return &BaseClient{
-		BaseUrl:      baseUrl,
-		ApiKey:       apiKey,
-		ApiSecretKey: apiSecretKey,
-		Passphrase:   passphrase,
-		HttpClient:   gzipclient.New(http.DefaultClient),
-		Signer:       signer,
-		ErrorDecoder: decodeError,
+type Option func(*BaseClient)
+
+func WithDebug(w io.Writer) Option {
+	return func(c *BaseClient) {
+		c.debugWriter = w
 	}
+}
+
+func NewClient(baseUrl, apiKey, apiSecretKey, passphrase string, signer Signer, decodeError ErrorDecoder, options ...Option) *BaseClient {
+	client := &BaseClient{
+		BaseUrl:              baseUrl,
+		ApiKey:               apiKey,
+		ApiSecretKey:         apiSecretKey,
+		Passphrase:           passphrase,
+		HttpClient:           gzipclient.New(http.DefaultClient),
+		Signer:               signer,
+		ErrorDecoder:         decodeError,
+		debugBodyPreviewSize: defaultDebugBodyPreviewSize,
+	}
+
+	for _, option := range options {
+		option(client)
+	}
+
+	return client
 }
 
 func (p *BaseClient) DoQuery(ctx context.Context, method string, auth bool, path string, params map[string]any, result any) error {
@@ -94,15 +115,35 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 		client = http.DefaultClient
 	}
 
+	if p.debugWriter != nil {
+		writeDebugRequest(p.debugWriter, req)
+	}
+
 	res, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("API 요청 실패: %w", err)
 	}
 	defer res.Body.Close()
 
+	var body []byte
+	isDebug := p.debugWriter != nil
+	if isDebug {
+		var err error
+		body, err = io.ReadAll(res.Body)
+		if err != nil {
+			return fmt.Errorf("응답 본문 읽기 실패: %w", err)
+		}
+
+		writeDebugResponse(p.debugWriter, res, body, p.debugBodyPreviewSize)
+	}
+
 	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
 		if p.ErrorDecoder != nil {
-			matched, err := p.ErrorDecoder(res.Body, res.StatusCode)
+			var bodyReader io.Reader = res.Body
+			if isDebug {
+				bodyReader = bytes.NewReader(body)
+			}
+			matched, err := p.ErrorDecoder(bodyReader, res.StatusCode)
 			if matched {
 				return err
 			}
@@ -114,21 +155,42 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 		return nil
 	}
 
+	if isDebug {
+		if res.StatusCode == http.StatusNoContent || result == nil {
+			return nil
+		}
+
+		if err := json.NewDecoder(bytes.NewReader(body)).Decode(result); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if p.ErrorDecoder != nil {
+				matched, decodeErr := p.ErrorDecoder(bytes.NewReader(body), res.StatusCode)
+				if matched {
+					return decodeErr
+				}
+			}
+			return fmt.Errorf("JSON 파싱 실패: %w", err)
+		}
+
+		return nil
+	}
+
 	if result == nil {
 		return nil
 	}
 
-	body, err := io.ReadAll(res.Body)
+	decodedBody, err := io.ReadAll(res.Body)
 	if err != nil {
 		return fmt.Errorf("응답 본문 읽기 실패: %w", err)
 	}
 
-	if err := json.NewDecoder(bytes.NewReader(body)).Decode(result); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(decodedBody)).Decode(result); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if p.ErrorDecoder != nil {
-			matched, decodeErr := p.ErrorDecoder(bytes.NewReader(body), res.StatusCode)
+			matched, decodeErr := p.ErrorDecoder(bytes.NewReader(decodedBody), res.StatusCode)
 			if matched {
 				return decodeErr
 			}
@@ -137,4 +199,77 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 	}
 
 	return nil
+}
+
+func shouldMaskHeader(key string) bool {
+	lower := strings.ToLower(key)
+	if lower == "authorization" || lower == "cookie" || lower == "set-cookie" {
+		return true
+	}
+
+	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "api-key") || strings.Contains(lower, "api_key")
+}
+
+func writeDebugRequest(w io.Writer, req *http.Request) {
+	fmt.Fprintf(w, "[REQUEST] %s %s\n", req.Method, req.URL.String())
+	fmt.Fprintf(w, "[REQUEST] Content-Length: %d\n", req.ContentLength)
+	fmt.Fprintln(w, "[REQUEST] Headers:")
+	for name, values := range req.Header {
+		for _, value := range values {
+			if shouldMaskHeader(name) {
+				fmt.Fprintf(w, "  %s: [redacted]\n", name)
+				continue
+			}
+			fmt.Fprintf(w, "  %s: %s\n", name, value)
+		}
+	}
+	fmt.Fprintln(w)
+}
+
+func writeDebugResponse(w io.Writer, res *http.Response, body []byte, previewSize int) {
+	fmt.Fprintf(w, "[RESPONSE] %s\n", res.Status)
+	fmt.Fprintln(w, "[RESPONSE] Headers:")
+	for name, values := range res.Header {
+		for _, value := range values {
+			if shouldMaskHeader(name) {
+				fmt.Fprintf(w, "  %s: [redacted]\n", name)
+				continue
+			}
+			fmt.Fprintf(w, "  %s: %s\n", name, value)
+		}
+	}
+
+	fmt.Fprintf(w, "[RESPONSE] Body preview (%d bytes):\n", previewSize)
+	fmt.Fprintln(w, previewResponseBody(body, previewSize, res.Header))
+	fmt.Fprintln(w)
+}
+
+func previewResponseBody(body []byte, previewSize int, header http.Header) string {
+	if len(body) == 0 {
+		return ""
+	}
+
+	if isBinaryContent(body, header) {
+		return "<binary content skipped>"
+	}
+
+	if previewSize <= 0 || previewSize > len(body) {
+		previewSize = len(body)
+	}
+
+	preview := string(body[:previewSize])
+	if len(body) > previewSize {
+		return fmt.Sprintf("%s... (truncated)", preview)
+	}
+
+	return preview
+}
+
+func isBinaryContent(body []byte, header http.Header) bool {
+	contentType := strings.ToLower(header.Get("Content-Type"))
+	if strings.Contains(contentType, "application/octet-stream") || strings.HasPrefix(contentType, "image/") || strings.HasPrefix(contentType, "video/") || strings.HasPrefix(contentType, "audio/") {
+		return true
+	}
+
+	return bytes.IndexByte(body, 0) >= 0 || !utf8.Valid(body)
 }

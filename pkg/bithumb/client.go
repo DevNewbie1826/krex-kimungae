@@ -25,9 +25,9 @@ type Client struct {
 	*common.BaseClient
 }
 
-func NewClient(apiKey, apiSecretKey string) *Client {
+func NewClient(apiKey, apiSecretKey string, opts ...common.Option) *Client {
 	return &Client{
-		BaseClient: common.NewClient(BaseUrl, apiKey, apiSecretKey, "", signer, decodeError),
+		BaseClient: common.NewClient(BaseUrl, apiKey, apiSecretKey, "", signer, decodeError, opts...),
 	}
 }
 
