@@ -148,6 +148,25 @@ func main() {
 - `WithHandlerFunc(func(*ws.WrappedEvent))`
 - `WithWorkerNum(n)`
 
+### ConnectContext(ctx)
+
+- 기존 `Connect()`는 그대로 사용할 수 있습니다(하위 호환 유지).
+- `ConnectContext(ctx)`를 사용하면 `ctx` deadline 기준으로 connect 시도 시간이 제한됩니다.
+- deadline이 있으면 내부적으로 `HandshakeTimeout`과 dial timeout이 남은 시간으로 clamp됩니다.
+- deadline이 이미 지났으면 즉시 `context.DeadlineExceeded`를 반환합니다.
+- `WithClientOptionMutator`는 계속 동작하지만, `ctx` deadline 상한은 우회할 수 없습니다.
+
+예시:
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+defer cancel()
+
+if err := client.ConnectContext(ctx); err != nil {
+	panic(err)
+}
+```
+
 ### WebSocket 에러 처리 포인트
 
 - `ErrSendQueueFull`: 송신 큐가 가득 참
