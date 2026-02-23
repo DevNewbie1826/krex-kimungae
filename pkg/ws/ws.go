@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"math/rand"
+	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -290,8 +291,23 @@ func (c *BaseWsClient) requestHeader() http.Header {
 }
 
 func (c *BaseWsClient) Connect() error {
+	return c.connectWithOptionDeadline(context.Background())
+}
+
+func (c *BaseWsClient) ConnectContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	return c.connectWithOptionDeadline(ctx)
+}
+
+func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 	if c.ctx.Err() != nil {
 		return c.ctx.Err()
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
 	}
 
 	c.connectMu.Lock()
@@ -300,9 +316,20 @@ func (c *BaseWsClient) Connect() error {
 	if c.ctx.Err() != nil {
 		return c.ctx.Err()
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 
 	if c.isConnected.Load() {
 		return nil
+	}
+
+	deadline, hasDeadline := contextDeadline(ctx)
+	if hasDeadline {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return context.DeadlineExceeded
+		}
 	}
 
 	c.monitorOnce.Do(func() {
@@ -326,6 +353,14 @@ func (c *BaseWsClient) Connect() error {
 
 	if c.clientOptionMutator != nil {
 		c.clientOptionMutator(clientOption)
+	}
+
+	if hasDeadline {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return context.DeadlineExceeded
+		}
+		applyDeadlineBoundOption(clientOption, remaining)
 	}
 
 	conn, _, err := newClient(&eventWrapper{c: c}, clientOption)
@@ -356,6 +391,99 @@ func (c *BaseWsClient) Connect() error {
 	go conn.ReadLoop()
 
 	return nil
+}
+
+func contextDeadline(ctx context.Context) (time.Time, bool) {
+	if ctx == nil {
+		return time.Time{}, false
+	}
+
+	return ctx.Deadline()
+}
+
+func applyDeadlineBoundOption(option *gws.ClientOption, remaining time.Duration) {
+	if option == nil {
+		return
+	}
+
+	if option.HandshakeTimeout <= 0 || option.HandshakeTimeout > remaining {
+		option.HandshakeTimeout = remaining
+	}
+
+	baseNewDialer := option.NewDialer
+	if baseNewDialer == nil {
+		option.NewDialer = func() (gws.Dialer, error) {
+			return &net.Dialer{Timeout: remaining}, nil
+		}
+		return
+	}
+
+	option.NewDialer = func() (gws.Dialer, error) {
+		dialer, err := baseNewDialer()
+		if err != nil {
+			return nil, err
+		}
+		if dialer == nil {
+			return &net.Dialer{Timeout: remaining}, nil
+		}
+
+		if nd, ok := dialer.(*net.Dialer); ok {
+			clone := *nd
+			if clone.Timeout <= 0 || clone.Timeout > remaining {
+				clone.Timeout = remaining
+			}
+			return &clone, nil
+		}
+
+		return &deadlineBoundDialer{base: dialer, timeout: remaining}, nil
+	}
+}
+
+type deadlineBoundDialer struct {
+	base    gws.Dialer
+	timeout time.Duration
+}
+
+func (d *deadlineBoundDialer) Dial(network, addr string) (net.Conn, error) {
+	if d.timeout <= 0 {
+		return nil, context.DeadlineExceeded
+	}
+
+	if d.base == nil {
+		nd := net.Dialer{Timeout: d.timeout}
+		return nd.Dial(network, addr)
+	}
+
+	if nd, ok := d.base.(*net.Dialer); ok {
+		clone := *nd
+		if clone.Timeout <= 0 || clone.Timeout > d.timeout {
+			clone.Timeout = d.timeout
+		}
+		return clone.Dial(network, addr)
+	}
+
+	resultCh := make(chan struct {
+		conn net.Conn
+		err  error
+	}, 1)
+
+	go func() {
+		conn, err := d.base.Dial(network, addr)
+		resultCh <- struct {
+			conn net.Conn
+			err  error
+		}{conn: conn, err: err}
+	}()
+
+	timer := time.NewTimer(d.timeout)
+	defer timer.Stop()
+
+	select {
+	case result := <-resultCh:
+		return result.conn, result.err
+	case <-timer.C:
+		return nil, context.DeadlineExceeded
+	}
 }
 
 func (c *BaseWsClient) Disconnect() error {

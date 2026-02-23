@@ -1,7 +1,9 @@
 package ws
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -66,6 +68,155 @@ func TestConnectFailureReportsErrorCallback(t *testing.T) {
 		}
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("error callback must be invoked on connect failure")
+	}
+}
+
+func TestConnectRegressionMutatorBehaviorUnchanged(t *testing.T) {
+	client := NewBaseWsClient("ws://example.invalid", WithClientOptionMutator(func(option *gws.ClientOption) {
+		option.HandshakeTimeout = 11 * time.Second
+		option.NewDialer = func() (gws.Dialer, error) {
+			return &net.Dialer{Timeout: 9 * time.Second}, nil
+		}
+	}))
+	client.reconnectEnabled.Store(false)
+	t.Cleanup(func() { _ = client.Disconnect() })
+	wantErr := errors.New("dial failed")
+
+	client.newClientFunc = func(handler gws.Event, option *gws.ClientOption) (*gws.Conn, *http.Response, error) {
+		if option.HandshakeTimeout != 11*time.Second {
+			t.Fatalf("HandshakeTimeout = %v, want %v", option.HandshakeTimeout, 11*time.Second)
+		}
+
+		dialer, err := option.NewDialer()
+		if err != nil {
+			t.Fatalf("NewDialer() error = %v", err)
+		}
+		nd, ok := dialer.(*net.Dialer)
+		if !ok {
+			t.Fatalf("dialer type = %T, want *net.Dialer", dialer)
+		}
+		if nd.Timeout != 9*time.Second {
+			t.Fatalf("dial timeout = %v, want %v", nd.Timeout, 9*time.Second)
+		}
+
+		return nil, nil, wantErr
+	}
+
+	err := client.Connect()
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("Connect() error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestConnectContextDeadlineExceeded(t *testing.T) {
+	client := NewBaseWsClient("ws://example.invalid")
+	client.reconnectEnabled.Store(false)
+	t.Cleanup(func() { _ = client.Disconnect() })
+	var called atomic.Int32
+
+	client.newClientFunc = func(handler gws.Event, option *gws.ClientOption) (*gws.Conn, *http.Response, error) {
+		called.Add(1)
+		return nil, nil, errors.New("must not be called")
+	}
+
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	err := client.ConnectContext(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ConnectContext() error = %v, want %v", err, context.DeadlineExceeded)
+	}
+	if called.Load() != 0 {
+		t.Fatalf("newClientFunc called = %d, want 0", called.Load())
+	}
+}
+
+func TestConnectContextClampsHandshakeAndDialTimeout(t *testing.T) {
+	client := NewBaseWsClient("ws://example.invalid")
+	client.reconnectEnabled.Store(false)
+	t.Cleanup(func() { _ = client.Disconnect() })
+	wantErr := errors.New("dial failed")
+
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(900*time.Millisecond))
+	defer cancel()
+
+	client.newClientFunc = func(handler gws.Event, option *gws.ClientOption) (*gws.Conn, *http.Response, error) {
+		if option.HandshakeTimeout <= 0 {
+			t.Fatalf("HandshakeTimeout must be > 0, got %v", option.HandshakeTimeout)
+		}
+		if option.HandshakeTimeout > 900*time.Millisecond {
+			t.Fatalf("HandshakeTimeout = %v, must be <= %v", option.HandshakeTimeout, 900*time.Millisecond)
+		}
+
+		dialer, err := option.NewDialer()
+		if err != nil {
+			t.Fatalf("NewDialer() error = %v", err)
+		}
+		nd, ok := dialer.(*net.Dialer)
+		if !ok {
+			t.Fatalf("dialer type = %T, want *net.Dialer", dialer)
+		}
+		if nd.Timeout <= 0 || nd.Timeout > 900*time.Millisecond {
+			t.Fatalf("dial timeout = %v, must be in (0, %v]", nd.Timeout, 900*time.Millisecond)
+		}
+
+		return nil, nil, wantErr
+	}
+
+	err := client.ConnectContext(ctx)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("ConnectContext() error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestConnectContextMutatorCompatibilityAndDeadlinePriority(t *testing.T) {
+	const keepAlive = 13 * time.Second
+	client := NewBaseWsClient("ws://example.invalid", WithClientOptionMutator(func(option *gws.ClientOption) {
+		if option.RequestHeader == nil {
+			option.RequestHeader = make(http.Header)
+		}
+		option.RequestHeader.Set("X-Mutator", "applied")
+		option.HandshakeTimeout = 15 * time.Second
+		option.NewDialer = func() (gws.Dialer, error) {
+			return &net.Dialer{Timeout: 12 * time.Second, KeepAlive: keepAlive}, nil
+		}
+	}))
+	client.reconnectEnabled.Store(false)
+	t.Cleanup(func() { _ = client.Disconnect() })
+	wantErr := errors.New("dial failed")
+
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(time.Second))
+	defer cancel()
+
+	client.newClientFunc = func(handler gws.Event, option *gws.ClientOption) (*gws.Conn, *http.Response, error) {
+		if got := option.RequestHeader.Get("X-Mutator"); got != "applied" {
+			t.Fatalf("mutator header = %q, want %q", got, "applied")
+		}
+		if option.HandshakeTimeout <= 0 || option.HandshakeTimeout > time.Second {
+			t.Fatalf("HandshakeTimeout = %v, must be in (0, %v]", option.HandshakeTimeout, time.Second)
+		}
+
+		dialer, err := option.NewDialer()
+		if err != nil {
+			t.Fatalf("NewDialer() error = %v", err)
+		}
+		nd, ok := dialer.(*net.Dialer)
+		if !ok {
+			t.Fatalf("dialer type = %T, want *net.Dialer", dialer)
+		}
+		if nd.KeepAlive != keepAlive {
+			t.Fatalf("KeepAlive = %v, want %v", nd.KeepAlive, keepAlive)
+		}
+		if nd.Timeout <= 0 || nd.Timeout > time.Second {
+			t.Fatalf("dial timeout = %v, must be in (0, %v]", nd.Timeout, time.Second)
+		}
+
+		return nil, nil, wantErr
+	}
+
+	err := client.ConnectContext(ctx)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("ConnectContext() error = %v, want %v", err, wantErr)
 	}
 }
 
