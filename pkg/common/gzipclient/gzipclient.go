@@ -2,6 +2,7 @@
 package gzipclient
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,6 +42,41 @@ func (t *gzipTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return res, nil
 	}
 
+	// 204 No Content는 바디가 없으므로 원본 응답을 그대로 반환합니다.
+	if res.StatusCode == http.StatusNoContent {
+		res.Header.Del("Content-Encoding")
+		return res, nil
+	}
+
+	// 빈 바디인 경우 gzip.Reader.Reset이 EOF 에러를 반환할 수 있으므로
+	// Content-Length가 명시적으로 0인 경우 원본 응답을 그대로 반환합니다.
+	if res.ContentLength == 0 {
+		res.Header.Del("Content-Encoding")
+		return res, nil
+	}
+
+	// Content-Length 헤더가 없는 경우(-1), 실제로 데이터가 존재하는지 확인합니다.
+	// Transfer-Encoding: chunked 등에서 빈 바디가 올 수 있으므로
+	// bufio.Reader의 Peek을 사용하여 1바이트라도 데이터가 있는지 검사합니다.
+	if res.ContentLength < 0 {
+		bufReader := bufio.NewReader(res.Body)
+		res.Body = struct {
+			io.Reader
+			io.Closer
+		}{bufReader, res.Body}
+
+		if _, err := bufReader.Peek(1); err != nil {
+			if err == io.EOF {
+				// 실제로 빈 바디인 경우
+				res.Header.Del("Content-Encoding")
+				return res, nil
+			}
+			// 기타 에러는 그대로 반환
+			return nil, fmt.Errorf("응답 바디 확인 실패: %w", err)
+		}
+		// 데이터가 존재하면 gzip 처리 계속 진행 (res.Body는 이미 bufio.Reader로 래핑됨)
+	}
+
 	// Pool에서 gzip.Reader를 가져옵니다.
 	gz := gzPool.Get().(*gzip.Reader)
 	origBody := res.Body
@@ -74,8 +110,10 @@ func (p *pooledReadCloser) Read(buf []byte) (int, error) {
 }
 
 // Close는 gzip.Reader를 풀에 반환하고 원본 응답 본문을 닫습니다.
+// HTTP/1.1 Keep-Alive 커넥션 재사용을 위해 남은 데이터를 모두 소진(Draining)한 후 닫습니다.
 func (p *pooledReadCloser) Close() error {
-	// gz.Close의 체크섬 오류 등은 무시합니다. 중요한 것은 원본 연결(p.closer)을 닫는 것입니다.
+	// Keep-Alive 커넥션 재사용을 위해 남은 데이터를 모두 읽어 소진합니다.
+	_, _ = io.Copy(io.Discard, p.gz)
 	_ = p.gz.Close()
 	gzPool.Put(p.gz)
 	return p.closer.Close()

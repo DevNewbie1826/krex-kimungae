@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 )
 
 // 주문 상태 상수
@@ -147,10 +146,10 @@ func (c *Client) ListOrders(ctx context.Context, req ListOrdersRequest) (ListOrd
 		query["state"] = req.State
 	}
 	if len(req.States) > 0 {
-		query["states[]"] = strings.Join(req.States, ",")
+		query["states[]"] = req.States
 	}
 	if len(req.Uuids) > 0 {
-		query["uuids[]"] = strings.Join(req.Uuids, ",")
+		query["uuids[]"] = req.Uuids
 	}
 	if req.Page > 0 {
 		query["page"] = strconv.Itoa(req.Page)

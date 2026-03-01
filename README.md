@@ -54,12 +54,19 @@ go run .
 
 ## 사용 예시
 
+`krex`는 각 거래소별 API를 일관된 패턴으로 제공합니다. 아래는 주요 거래소별 튜토리얼입니다.
+
+### 1. 업비트(Upbit) 사용 예시
+
+#### REST API (잔고 조회 및 매수 주문)
+
 ```go
 package main
 
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 
 	"github.com/DevNewbie1826/krex/pkg/common"
@@ -67,37 +74,37 @@ import (
 )
 
 func main() {
+	// 1. 클라이언트 초기화 (옵션으로 Debug 출력 활성화)
 	client := upbit.NewClient(
 		"YOUR_ACCESS_KEY",
 		"YOUR_SECRET_KEY",
-		common.WithDebug(os.Stdout), // 선택: 요청/응답 debug 출력
+		common.WithDebug(os.Stdout), 
 	)
 
-	accounts, err := client.GetAccounts(context.Background())
-	if err != nil {
-		panic(err)
-	}
+	ctx := context.Background()
 
-	fmt.Println("accounts:", len(accounts))
+	// 2. 전체 계좌 잔고 조회
+	accounts, err := client.GetAccounts(ctx)
+	if err != nil {
+		log.Fatalf("잔고 조회 실패: %v", err)
+	}
+	fmt.Printf("보유 자산 종류: %d개\n", len(accounts))
+
+	// 3. 비트코인(BTC) 시장가 매수 주문 예시
+	orderRes, err := client.NewOrder(ctx, &upbit.NewOrderRequest{
+		Market:  "KRW-BTC",
+		Side:    "bid",   // 매수
+		OrdType: "price", // 시장가 매수
+		Price:   "50000", // 50,000원 어치 매수
+	})
+	if err != nil {
+		log.Fatalf("주문 실패: %v", err)
+	}
+	fmt.Printf("주문 접수 완료! UUID: %s, 상태: %s\n", orderRes.Uuid, orderRes.State)
 }
 ```
 
-### REST Debug 옵션 (선택)
-
-- `WithDebug(io.Writer)`를 지정하면 REST 요청/응답 정보가 출력됩니다.
-- 지정하지 않으면 기존과 동일하게 출력 없이 동작합니다.
-
-```go
-client := upbit.NewClient(
-	"YOUR_ACCESS_KEY",
-	"YOUR_SECRET_KEY",
-	common.WithDebug(os.Stdout),
-)
-```
-
-## WebSocket 사용법 (얇게)
-
-아래는 `pkg/ws`를 **어댑터 없이 최소 코드로** 사용하는 예시입니다.
+#### WebSocket (실시간 시세 수신)
 
 ```go
 package main
@@ -110,33 +117,170 @@ import (
 )
 
 func main() {
+	// 1. WebSocket 클라이언트 생성 및 핸들러 등록
 	client := ws.NewBaseWsClient(
 		"wss://api.upbit.com/websocket/v1",
 		ws.WithHandlerFunc(func(ev *ws.WrappedEvent) {
-			// 핸들러 종료 후 버퍼가 반환되므로, 비동기 보관이 필요하면 복사해서 사용
+			// 바이트 슬라이스는 핸들러 종료 후 반환되므로 복사해서 사용하거나 즉시 파싱해야 합니다.
 			raw := append([]byte(nil), ev.Buffer.Bytes()...)
-			fmt.Println(string(raw))
+			fmt.Println("수신된 데이터:", string(raw))
 		}),
 		ws.WithErrorFunc(func(err error) {
-			log.Println("ws error:", err)
+			log.Println("WebSocket 에러:", err)
 		}),
 	)
 
+	// 2. 서버 연결
 	if err := client.Connect(); err != nil {
-		panic(err)
+		log.Fatalf("연결 실패: %v", err)
 	}
 	defer client.Disconnect()
 
-	payload := []byte(`[ {"ticket":"example"}, {"type":"ticker","codes":["KRW-BTC"]} ]`)
+	// 3. 구독 페이로드 전송 (비트코인, 이더리움 현재가)
+	payload := []byte(`[{"ticket":"test_ticket"},{"type":"ticker","codes":["KRW-BTC","KRW-ETH"]}]`)
 	if err := client.Subscribe(payload); err != nil {
-		panic(err)
+		log.Fatalf("구독 요청 실패: %v", err)
 	}
 
-	_ = client.Unsubscribe(payload)
+	select {} // 무한 대기
+}
+```
+
+### 2. 빗썸(Bithumb) 사용 예시
+
+빗썸 클라이언트 사용법 역시 업비트와 구조적으로 완전히 동일합니다.
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/DevNewbie1826/krex/pkg/bithumb"
+)
+
+func main() {
+	// 1. 클라이언트 초기화
+	client := bithumb.NewClient("YOUR_ACCESS_KEY", "YOUR_SECRET_KEY")
+	ctx := context.Background()
+
+	// 2. 잔고 조회
+	balance, err := client.GetBalance(ctx, &bithumb.GetBalanceRequest{
+		Currency: "BTC", // 특정 코인 자산 조회
+	})
+	if err != nil {
+		log.Fatalf("잔고 조회 실패: %v", err)
+	}
+	fmt.Printf("BTC 보유량: %s, 주문 가능량: %s\n", balance.AvailableBtc, balance.AvailableKrw)
+
+	// 3. 지정가 매수 주문 예시
+	orderRes, err := client.NewOrder(ctx, &bithumb.NewOrderRequest{
+		Market: "KRW-BTC",
+		Side:   "bid",       // 매수
+		Price:  "90000000",  // 90,000,000원
+		Volume: "0.01",      // 0.01개 매수
+	})
+	if err != nil {
+		log.Fatalf("빗썸 주문 실패: %v", err)
+	}
+	fmt.Printf("빗썸 주문 접수 완료! UUID: %s\n", orderRes.Uuid)
+}
+```
+
+### 3. 신규 거래소 연동 확장 예시 (e.g. Binance)
+
+`krex`는 `BaseClient`와 `BaseWsClient`를 통해 외부 거래소 연동 확장이 매우 쉽습니다. 다음은 **바이낸스(Binance)** REST 및 WebSocket을 연동하는 심플한 구조 예시입니다.
+
+#### Binance REST 클라이언트 구성 예시
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+
+	"github.com/DevNewbie1826/krex/pkg/common"
+)
+
+// 신규 거래소용 에러 디코더 작성
+func binanceErrorDecoder() common.ErrorDecoder {
+	return func(r io.Reader, statusCode int) (bool, error) {
+		// 바이낸스 에러 포맷 파싱 {"code": -1121, "msg": "Invalid symbol."}
+		// 일치하면 true와 커스텀 에러 리턴, 아니면 false 리턴
+		return false, nil 
+	}
+}
+
+func main() {
+	// 1. BaseClient를 사용하여 바이낸스 연동 클라이언트 셋업
+	client := &common.BaseClient{
+		Endpoint: "https://api.binance.com",
+		HttpClient: &http.Client{
+			Transport: &http.Transport{},
+		},
+		ErrorDecoder: binanceErrorDecoder(), // 거래소 전용 에러 디코더 주입
+		// HMAC 서명이 필요할 경우 Signer 함수 주입 가능
+	}
+
+	// 2. REST API 호출
+	var result struct {
+		Price string `json:"price"`
+		Mins  int    `json:"mins"`
+	}
+	
+	// GET /api/v3/avgPrice?symbol=BTCUSDT
+	query := map[string]any{"symbol": "BTCUSDT"}
+	err := client.DoQuery(context.Background(), http.MethodGet, false, "/api/v3/avgPrice", query, &result)
+	
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("Binance BTCUSDT Avg Price: %s\n", result.Price)
+}
+```
+
+#### Binance WebSocket 구독 예시
+
+바이낸스의 경우 구독 메시지를 보내는 방식이 다릅니다.
+
+```go
+package main
+
+import (
+	"fmt"
+
+	"github.com/DevNewbie1826/krex/pkg/ws"
+)
+
+func main() {
+	// 바이낸스 실시간 시세 스트림 주소
+	client := ws.NewBaseWsClient(
+		"wss://stream.binance.com:9443/ws",
+		ws.WithHandlerFunc(func(ev *ws.WrappedEvent) {
+			fmt.Println("Binance WS Data:", string(ev.Buffer.Bytes()))
+		}),
+	)
+
+	_ = client.Connect()
+	defer client.Disconnect()
+
+	// 바이낸스 방식의 구독 메시지 전송
+	subscribeMsg := []byte(`{
+		"method": "SUBSCRIBE",
+		"params": ["btcusdt@trade"],
+		"id": 1
+	}`)
+	_ = client.Subscribe(subscribeMsg)
 
 	select {}
 }
 ```
+
+---
 
 ### WebSocket 옵션
 
@@ -147,6 +291,60 @@ func main() {
 - `WithErrorFunc(func(error))`
 - `WithHandlerFunc(func(*ws.WrappedEvent))`
 - `WithWorkerNum(n)`
+
+### 커스텀 Ping 함수 (WithPingFunc)
+
+거래소마다 WebSocket 연결 유지를 위한 Ping 방식이 다릅니다:
+
+| 거래소 | Ping 방식 | 설명 |
+|--------|----------|------|
+| 업비트/빗썸 | 텍스트 프레임 `"PING"` | 텍스트 메시지로 `"PING"` 전송 |
+| 바이낸스 | 표준 WebSocket Ping | 제어 프레임 사용 (`OpcodePing`) |
+
+`WithPingFunc` 옵션으로 거래소에 맞는 커스텀 ping 함수를 주입할 수 있습니다:
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"github.com/DevNewbie1826/krex/pkg/ws"
+	"github.com/lxzan/gws"
+)
+
+// 업비트/빗썸용 커스텀 ping 함수
+func textPingFunc(conn *gws.Conn) error {
+	// 업비트/빗썸은 "PING" 텍스트 프레임을 요구
+	return conn.WriteMessage(gws.OpcodeText, []byte("PING"))
+}
+
+func main() {
+	client := ws.NewBaseWsClient(
+		"wss://api.upbit.com/websocket/v1",
+		ws.WithPingFunc(textPingFunc), // 커스텀 ping 함수 주입
+		ws.WithPingInterval(30),       // 30초마다 ping 전송
+		ws.WithPingTimeout(90),        // 90초 내 응답 없으면 재연결
+		ws.WithHandlerFunc(func(ev *ws.WrappedEvent) {
+			fmt.Println("수신:", string(ev.Buffer.Bytes()))
+		}),
+		ws.WithErrorFunc(func(err error) {
+			log.Println("에러:", err)
+		}),
+	)
+
+	if err := client.Connect(); err != nil {
+		log.Fatalf("연결 실패: %v", err)
+	}
+	defer client.Disconnect()
+
+	// 구독 및 대기...
+	select {}
+}
+```
+
+> **참고**: `WithPingFunc`를 지정하지 않으면 기본적으로 표준 WebSocket Ping(`OpcodePing`)을 사용합니다. 바이낸스는 기본 설정으로도 동작하지만, 업비트/빗썸은 반드시 커스텀 ping 함수를 주입해야 연결이 유지됩니다.
 
 ### ConnectContext(ctx)
 

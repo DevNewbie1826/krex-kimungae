@@ -123,7 +123,7 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 	if err != nil {
 		return fmt.Errorf("API 요청 실패: %w", err)
 	}
-	defer res.Body.Close()
+	defer drainAndClose(res.Body)
 
 	var body []byte
 	isDebug := p.debugWriter != nil
@@ -272,4 +272,9 @@ func isBinaryContent(body []byte, header http.Header) bool {
 	}
 
 	return bytes.IndexByte(body, 0) >= 0 || !utf8.Valid(body)
+}
+
+func drainAndClose(r io.ReadCloser) {
+	_, _ = io.Copy(io.Discard, r)
+	_ = r.Close()
 }

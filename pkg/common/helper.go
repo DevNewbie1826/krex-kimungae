@@ -195,9 +195,9 @@ func BuildBodyParams(keys []string, params map[string]any) (string, error) {
 			b.WriteByte(',')
 		}
 
-		// 1. Key 작성
+		// 1. Key 작성 (이스케이프 처리 포함)
 		b.WriteByte('"')
-		b.WriteString(k)
+		writeEscapedJSONString(b, k)
 		b.WriteString("\":")
 
 		// 2. Value 작성 (타입별 최적화)
@@ -312,8 +312,8 @@ func writeJSONValue(b *strings.Builder, val any) error {
 // JSON 문자열 이스케이프 핵심 함수
 const lowerHex = "0123456789abcdef"
 
-func writeEscapedString(b *strings.Builder, s string) {
-	b.WriteByte('"')
+// writeEscapedJSONString은 따옴표 없이 문자열 내용만 이스케이프 처리합니다.
+func writeEscapedJSONString(b *strings.Builder, s string) {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch c {
@@ -337,5 +337,10 @@ func writeEscapedString(b *strings.Builder, s string) {
 			}
 		}
 	}
+}
+
+func writeEscapedString(b *strings.Builder, s string) {
+	b.WriteByte('"')
+	writeEscapedJSONString(b, s)
 	b.WriteByte('"')
 }

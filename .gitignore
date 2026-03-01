@@ -2,6 +2,8 @@
 .env
 .omc
 .sisyphus
+.crush
+.claude
 
 # Generated artifacts
 coverage.out

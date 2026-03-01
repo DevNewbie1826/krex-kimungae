@@ -54,6 +54,29 @@ func TestBuildBodyParams_EscapesString(t *testing.T) {
 	}
 }
 
+func TestBuildBodyParams_EscapesKey(t *testing.T) {
+	params := map[string]any{
+		`key"with"quote`: "value",
+		`back\slash`:     "v",
+		"new\nline":      "v2",
+	}
+	keys := SortKeys(params)
+	got, err := BuildBodyParams(keys, params)
+	if err != nil {
+		t.Fatalf("BuildBodyParams error: %v", err)
+	}
+	// Key의 특수문자도 이스케이프되어야 함
+	if !strings.Contains(got, `"key\"with\"quote":"value"`) {
+		t.Fatalf("key quote escape mismatch: got=%s", got)
+	}
+	if !strings.Contains(got, `"back\\slash":"v"`) {
+		t.Fatalf("key backslash escape mismatch: got=%s", got)
+	}
+	if !strings.Contains(got, `"new\nline":"v2"`) {
+		t.Fatalf("key newline escape mismatch: got=%s", got)
+	}
+}
+
 func TestBuildBodyParams_PropagatesMarshalError(t *testing.T) {
 	params := map[string]any{
 		"bad": func() {},

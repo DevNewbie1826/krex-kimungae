@@ -107,7 +107,7 @@ func (c *Client) ListTwapOrders(ctx context.Context, req ListTwapOrdersRequest) 
 		query["market"] = req.Market
 	}
 	if len(req.UUIDs) > 0 {
-		query["uuids"] = req.UUIDs
+		query["uuids[]"] = req.UUIDs
 	}
 	if req.State != "" {
 		query["state"] = req.State

@@ -8,7 +8,7 @@ import (
 var builderPool = sync.Pool{
 	New: func() any {
 		b := &strings.Builder{}
-		b.Grow(1024) // 2KB 사전 할당
+		b.Grow(1024) // 1KB 사전 할당
 		return b
 	},
 }

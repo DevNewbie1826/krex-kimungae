@@ -143,10 +143,10 @@ func (c *Client) ListWithdrawals(ctx context.Context, req ListWithdrawalsRequest
 		query["state"] = req.State
 	}
 	if len(req.UUIDs) > 0 {
-		query["uuids"] = req.UUIDs
+		query["uuids[]"] = req.UUIDs
 	}
 	if len(req.Txids) > 0 {
-		query["txids"] = req.Txids
+		query["txids[]"] = req.Txids
 	}
 	if req.Page > 0 {
 		query["page"] = req.Page
@@ -292,10 +292,10 @@ func (c *Client) ListKrwWithdrawals(ctx context.Context, req ListKrwWithdrawalsR
 		query["state"] = req.State
 	}
 	if len(req.UUIDs) > 0 {
-		query["uuids"] = req.UUIDs
+		query["uuids[]"] = req.UUIDs
 	}
 	if len(req.Txids) > 0 {
-		query["txids"] = req.Txids
+		query["txids[]"] = req.Txids
 	}
 	if req.Page > 0 {
 		query["page"] = req.Page
