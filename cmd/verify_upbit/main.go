@@ -524,28 +524,32 @@ func main() {
 	time.Sleep(100 * time.Millisecond)
 
 	// 7-7. TestOrder
-	testAPI("TestOrder", func() error {
-		currentPrice := tickers[0].TradePrice
-		testPrice := int(currentPrice*0.9) / 1000 * 1000
-		testVolume := 6000.0 / float64(testPrice)
-		if testVolume < 0.0001 {
-			testVolume = 0.0001
-		}
+	if len(tickers) > 0 {
+		testAPI("TestOrder", func() error {
+			currentPrice := tickers[0].TradePrice
+			testPrice := int(currentPrice*0.9) / 1000 * 1000
+			testVolume := 6000.0 / float64(testPrice)
+			if testVolume < 0.0001 {
+				testVolume = 0.0001
+			}
 
-		order, err := client.TestOrder(ctx, &upbit.TestOrderRequest{
-			Market:  "KRW-BTC",
-			Side:    "bid",
-			OrdType: "limit",
-			Price:   strconv.Itoa(testPrice),
-			Volume:  fmt.Sprintf("%.6f", testVolume),
+			order, err := client.TestOrder(ctx, &upbit.TestOrderRequest{
+				Market:  "KRW-BTC",
+				Side:    "bid",
+				OrdType: "limit",
+				Price:   strconv.Itoa(testPrice),
+				Volume:  fmt.Sprintf("%.6f", testVolume),
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Printf("   ✅ 테스트 주문 성공! UUID: %s\n", order.Uuid)
+			return nil
 		})
-		if err != nil {
-			return err
-		}
-		fmt.Printf("   ✅ 테스트 주문 성공! UUID: %s\n", order.Uuid)
-		return nil
-	})
-	time.Sleep(100 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
+	} else {
+		skipAPI("TestOrder", "현재가 조회 실패")
+	}
 
 	// 7-8. CancelOrder
 	if orderUUID != "" {
