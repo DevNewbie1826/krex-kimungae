@@ -14,17 +14,21 @@ type GetDepositChanceRequest struct {
 
 // AvailableDepositInformationResponse 입금 가능 정보 조회 응답
 type AvailableDepositInformationResponse struct {
-	Currency                    string  `json:"currency"`                      // 통화 코드
-	NetType                     string  `json:"net_type"`                      // 입금 네트워크 유형
-	IsDepositPossible           bool    `json:"is_deposit_possible"`           // 입금 가능 여부
-	DepositImpossibleReason     string  `json:"deposit_impossible_reason"`     // 입금 불가 이유
-	MinimumDepositAmount        float64 `json:"minimum_deposit_amount"`        // 최소 입금 수량
-	MinimumDepositConfirmations int     `json:"minimum_deposit_confirmations"` // 최소 입금 컨펌 수
-	DecimalPrecision            int     `json:"decimal_precision"`             // 입금 시 적용되는 소수점 자릿수
+	Currency                    string `json:"currency"`                      // 통화 코드
+	NetType                     string `json:"net_type"`                      // 입금 네트워크 유형
+	IsDepositPossible           bool   `json:"is_deposit_possible"`           // 입금 가능 여부
+	DepositImpossibleReason     string `json:"deposit_impossible_reason"`     // 입금 불가 이유
+	MinimumDepositAmount        string `json:"minimum_deposit_amount"`        // 최소 입금 수량 (API decimal string)
+	MinimumDepositConfirmations int    `json:"minimum_deposit_confirmations"` // 최소 입금 컨펌 수
+	DecimalPrecision            int    `json:"decimal_precision"`             // 입금 시 적용되는 소수점 자릿수
 }
 
 // GetDepositChance 디지털 자산 입금 가능 정보 조회 (GET /deposits/chance/coin)
 func (c *Client) GetDepositChance(ctx context.Context, req *GetDepositChanceRequest) (*AvailableDepositInformationResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := map[string]any{
 		"currency": req.Currency,
 	}
@@ -64,6 +68,10 @@ type GetDepositResponse struct {
 
 // GetDeposit 개별 입금 조회 (GET /deposit)
 func (c *Client) GetDeposit(ctx context.Context, req *GetDepositRequest) (*GetDepositResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := make(map[string]any)
 	if req.Currency != "" {
 		query["currency"] = req.Currency
@@ -113,6 +121,10 @@ type Deposit struct {
 
 // ListDeposits 입금 목록 조회 (GET /deposits)
 func (c *Client) ListDeposits(ctx context.Context, req *ListDepositsRequest) ([]Deposit, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := make(map[string]any)
 	if req.Currency != "" {
 		query["currency"] = req.Currency
@@ -120,11 +132,11 @@ func (c *Client) ListDeposits(ctx context.Context, req *ListDepositsRequest) ([]
 	if req.State != "" {
 		query["state"] = req.State
 	}
-	for i, uuid := range req.Uuids {
-		query[fmt.Sprintf("uuids[%d]", i)] = uuid
+	if len(req.Uuids) > 0 {
+		query["uuids[]"] = req.Uuids
 	}
-	for i, txid := range req.Txids {
-		query[fmt.Sprintf("txids[%d]", i)] = txid
+	if len(req.Txids) > 0 {
+		query["txids[]"] = req.Txids
 	}
 	if req.Limit > 0 {
 		query["limit"] = req.Limit
@@ -166,6 +178,10 @@ type GetDepositAddressResponse struct {
 
 // GetDepositAddress 개별 입금 주소 조회 (GET /deposits/coin_address)
 func (c *Client) GetDepositAddress(ctx context.Context, req *GetDepositAddressRequest) (*GetDepositAddressResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := map[string]any{
 		"currency": req.Currency,
 	}
@@ -215,6 +231,10 @@ type CreateDepositAddressResponse struct {
 
 // CreateDepositAddress 입금 주소 생성 요청 (POST /deposits/generate_coin_address)
 func (c *Client) CreateDepositAddress(ctx context.Context, req *CreateDepositAddressRequest) (*CreateDepositAddressResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	body := map[string]any{
 		"currency": req.Currency,
 	}
@@ -253,6 +273,10 @@ type DepositKrwResponse struct {
 
 // DepositKrw 원화 입금 (POST /deposits/krw)
 func (c *Client) DepositKrw(ctx context.Context, req *DepositKrwRequest) (*DepositKrwResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	body := map[string]any{
 		"amount": req.Amount,
 	}

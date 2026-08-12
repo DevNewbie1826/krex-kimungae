@@ -40,7 +40,7 @@ func signer(bc *common.BaseClient, keys []string, params map[string]any, req *ht
 		queryHash := getHash()
 		defer putHash(queryHash)
 
-		queryHash.Write([]byte(common.BuildQueryParams(keys, params)))
+		queryHash.Write([]byte(common.BuildQueryParamsRaw(keys, params)))
 		claim["query_hash"] = hex.EncodeToString(queryHash.Sum(nil))
 		claim["query_hash_alg"] = "SHA512"
 	}

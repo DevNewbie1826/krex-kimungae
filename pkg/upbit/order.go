@@ -2,6 +2,7 @@ package upbit
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 )
 
@@ -69,6 +70,10 @@ type GetOrderChanceRequest struct {
 
 // GetOrderChance 페어별 주문 가능 정보 조회 (GET /v1/orders/chance)
 func (c *Client) GetOrderChance(ctx context.Context, req *GetOrderChanceRequest) (*OrderChance, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := map[string]any{}
 	if req.Market != "" {
 		query["market"] = req.Market
@@ -91,6 +96,10 @@ type GetOrderRequest struct {
 
 // GetOrder 개별 주문 조회 (GET /v1/order)
 func (c *Client) GetOrder(ctx context.Context, req *GetOrderRequest) (*Order, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := map[string]any{}
 	if req.Uuid != "" {
 		query["uuid"] = req.Uuid
@@ -118,6 +127,10 @@ type ListOrdersByIdsRequest struct {
 
 // ListOrdersByIds id로 주문 목록 조회 (GET /v1/orders/uuids)
 func (c *Client) ListOrdersByIds(ctx context.Context, req *ListOrdersByIdsRequest) ([]Order, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := make(map[string]any)
 	if req.Market != "" {
 		query["market"] = req.Market
@@ -153,6 +166,10 @@ type ListOpenOrdersRequest struct {
 
 // ListOpenOrders 체결 대기 주문 목록 조회 (GET /v1/orders/open)
 func (c *Client) ListOpenOrders(ctx context.Context, req *ListOpenOrdersRequest) ([]Order, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := make(map[string]any)
 	if req.Market != "" {
 		query["market"] = req.Market
@@ -195,6 +212,10 @@ type ListClosedOrdersRequest struct {
 
 // ListClosedOrders 종료 주문 목록 조회 (GET /v1/orders/closed)
 func (c *Client) ListClosedOrders(ctx context.Context, req *ListClosedOrdersRequest) ([]Order, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := make(map[string]any)
 	if req.Market != "" {
 		query["market"] = req.Market
@@ -265,6 +286,10 @@ type NewOrderResponse struct {
 
 // NewOrder 주문 생성 (POST /v1/orders)
 func (c *Client) NewOrder(ctx context.Context, req *NewOrderRequest) (*NewOrderResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := map[string]any{}
 	if req.Market != "" {
 		query["market"] = req.Market
@@ -338,6 +363,10 @@ type TestOrderResponse struct {
 
 // TestOrder 주문 생성 테스트 (POST /v1/orders/test)
 func (c *Client) TestOrder(ctx context.Context, req *TestOrderRequest) (*TestOrderResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := map[string]any{}
 	if req.Market != "" {
 		query["market"] = req.Market
@@ -405,6 +434,10 @@ type CancelOrderResponse struct {
 
 // CancelOrder 개별 주문 취소 접수 (DELETE /v1/order)
 func (c *Client) CancelOrder(ctx context.Context, req *CancelOrderRequest) (*CancelOrderResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := map[string]any{}
 	if req.Uuid != "" {
 		query["uuid"] = req.Uuid
@@ -436,6 +469,10 @@ type CancelOrdersByIdsResponse struct {
 
 // CancelOrdersByIds id로 주문 목록 취소 접수 (DELETE /v1/orders/uuids)
 func (c *Client) CancelOrdersByIds(ctx context.Context, req *CancelOrdersByIdsRequest) (*CancelOrdersByIdsResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := make(map[string]any)
 	if len(req.Uuids) > 0 {
 		query["uuids[]"] = req.Uuids
@@ -471,6 +508,10 @@ type BatchCancelOrdersResponse struct {
 
 // BatchCancelOrders 주문 일괄 취소 접수 (DELETE /v1/orders/open)
 func (c *Client) BatchCancelOrders(ctx context.Context, req *BatchCancelOrdersRequest) (*BatchCancelOrdersResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := map[string]any{}
 	if req.QuoteCurrencies != "" {
 		query["quote_currencies"] = req.QuoteCurrencies
@@ -540,6 +581,10 @@ type CancelAndNewOrderResponse struct {
 
 // CancelAndNewOrder 취소 후 재주문 (POST /v1/orders/cancel_and_new)
 func (c *Client) CancelAndNewOrder(ctx context.Context, req *CancelAndNewOrderRequest) (*CancelAndNewOrderResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := map[string]any{}
 	if req.PrevOrderUuid != "" {
 		query["prev_order_uuid"] = req.PrevOrderUuid

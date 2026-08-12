@@ -2,6 +2,7 @@ package upbit
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 )
 
@@ -39,6 +40,10 @@ type VerifyTravelruleByTxidResponse struct {
 
 // VerifyTravelruleByTxid 입금 TxID로 계정주 검증 요청 (POST /travel_rule/deposit/txid)
 func (c *Client) VerifyTravelruleByTxid(ctx context.Context, req *VerifyTravelruleByTxidRequest) (*VerifyTravelruleByTxidResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	body := map[string]any{
 		"vasp_uuid": req.VaspUuid,
 		"txid":      req.Txid,
@@ -68,6 +73,10 @@ type VerifyTravelruleByUuidResponse struct {
 
 // VerifyTravelruleByUuid 입금 UUID로 계정주 검증 요청 (POST /travel_rule/deposit/uuid)
 func (c *Client) VerifyTravelruleByUuid(ctx context.Context, req *VerifyTravelruleByUuidRequest) (*VerifyTravelruleByUuidResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	body := map[string]any{
 		"deposit_uuid": req.DepositUuid,
 		"vasp_uuid":    req.VaspUuid,

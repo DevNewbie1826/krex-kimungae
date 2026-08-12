@@ -22,6 +22,10 @@ type AvailableWithdrawalInformationResponse struct {
 
 // GetWithdrawalChance 출금 가능 정보 조회 (GET /withdraws/chance)
 func (c *Client) GetWithdrawalChance(ctx context.Context, req *GetWithdrawalChanceRequest) (*AvailableWithdrawalInformationResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := map[string]any{
 		"currency": req.Currency,
 	}
@@ -62,6 +66,10 @@ type GetWithdrawalResponse struct {
 
 // GetWithdrawal 개별 출금 조회 (GET /withdraw)
 func (c *Client) GetWithdrawal(ctx context.Context, req *GetWithdrawalRequest) (*GetWithdrawalResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := make(map[string]any)
 	if req.Uuid != "" {
 		query["uuid"] = req.Uuid
@@ -112,6 +120,10 @@ type Withdrawal struct {
 
 // ListWithdrawals 출금 목록 조회 (GET /withdraws)
 func (c *Client) ListWithdrawals(ctx context.Context, req *ListWithdrawalsRequest) ([]Withdrawal, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := make(map[string]any)
 	if req.Currency != "" {
 		query["currency"] = req.Currency
@@ -119,11 +131,11 @@ func (c *Client) ListWithdrawals(ctx context.Context, req *ListWithdrawalsReques
 	if req.State != "" {
 		query["state"] = req.State
 	}
-	for i, uuid := range req.Uuids {
-		query[fmt.Sprintf("uuids[%d]", i)] = uuid
+	if len(req.Uuids) > 0 {
+		query["uuids[]"] = req.Uuids
 	}
-	for i, txid := range req.Txids {
-		query[fmt.Sprintf("txids[%d]", i)] = txid
+	if len(req.Txids) > 0 {
+		query["txids[]"] = req.Txids
 	}
 	if req.Limit > 0 {
 		query["limit"] = req.Limit
@@ -196,6 +208,10 @@ type CancelWithdrawalResponse struct {
 
 // CancelWithdrawal 디지털 자산 출금 취소 (DELETE /withdraws/coin)
 func (c *Client) CancelWithdrawal(ctx context.Context, req *CancelWithdrawalRequest) (*CancelWithdrawalResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	query := map[string]any{"uuid": req.Uuid}
 
 	var response CancelWithdrawalResponse
@@ -234,6 +250,10 @@ type WithdrawResponse struct {
 
 // Withdraw 디지털 자산 출금 (POST /withdraws/coin)
 func (c *Client) Withdraw(ctx context.Context, req *WithdrawRequest) (*WithdrawResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	body := map[string]any{
 		"currency": req.Currency,
 		"net_type": req.NetType,
@@ -278,6 +298,10 @@ type WithdrawKrwResponse struct {
 
 // WithdrawKrw 원화 출금 (POST /withdraws/krw)
 func (c *Client) WithdrawKrw(ctx context.Context, req *WithdrawKrwRequest) (*WithdrawKrwResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("요청 파라미터는 필수입니다")
+	}
+
 	body := map[string]any{
 		"amount": req.Amount,
 	}
