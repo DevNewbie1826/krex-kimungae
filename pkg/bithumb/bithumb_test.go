@@ -338,7 +338,7 @@ func TestListTwapOrders_OrderByAsc_QueryHasOrderByAsc(t *testing.T) {
 		return newResponse(http.StatusOK, `{
 			"has_next": true,
 			"next_key": "cursor-2",
-			"data": [
+			"orders": [
 				{"uuid":"u1","side":"bid","price":"50000000","state":"wait","market":"KRW-BTC","created_at":"2024-01-15T00:00:00","volume":"0.001","finished_at":"","total_order_count":1,"total_trades_count":1,"progress_count":1,"total_executed_amount":"50000","total_executed_volume":"0.001","avg_trade_price":"50000000","canceled_at":"","cancel_type":""}
 			]
 		}`), nil
@@ -400,7 +400,7 @@ func TestListTwapOrders_ZeroValueRequest_NoPanic(t *testing.T) {
 	var rawQuery string
 	client := newStubClient(func(req *http.Request) (*http.Response, error) {
 		rawQuery = req.URL.RawQuery
-		return newResponse(http.StatusOK, `{"has_next":false,"next_key":"","data":[]}`), nil
+		return newResponse(http.StatusOK, `{"has_next":false,"next_key":"","orders":[]}`), nil
 	})
 
 	resp, err := client.ListTwapOrders(context.Background(), ListTwapOrdersRequest{})

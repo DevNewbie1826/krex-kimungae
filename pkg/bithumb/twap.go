@@ -97,7 +97,7 @@ type ListTwapOrdersRequest struct {
 type ListTwapOrdersResponse struct {
 	HasNext bool            `json:"has_next"` // 다음 페이지 존재 여부
 	NextKey string          `json:"next_key"` // 다음 페이지 조회를 위한 커서 값
-	Data    []TwapOrderInfo `json:"data"`     // TWAP 주문 목록
+	Data    []TwapOrderInfo `json:"orders"`   // TWAP 주문 목록
 }
 
 // ListTwapOrders TWAP 주문내역 조회 (GET /v1/twap)
