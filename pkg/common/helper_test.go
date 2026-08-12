@@ -39,6 +39,20 @@ func TestBuildQueryParams_EncodingPolicy(t *testing.T) {
 	}
 }
 
+func TestBuildQueryParamsRaw_NoURLEscaping(t *testing.T) {
+	params := map[string]any{
+		"identifier": "order id + 100%",
+		"market":     "KRW-BTC",
+		"uuids[]":    []string{"u 1", "u&2"},
+	}
+	keys := SortKeys(params)
+	got := BuildQueryParamsRaw(keys, params)
+	want := "identifier=order id + 100%&market=KRW-BTC&uuids[]=u 1&uuids[]=u&2"
+	if got != want {
+		t.Fatalf("raw query mismatch: got=%s want=%s", got, want)
+	}
+}
+
 func TestBuildBodyParams_EscapesString(t *testing.T) {
 	params := map[string]any{
 		"a": "x\"y\n",
@@ -162,17 +176,5 @@ func TestStructToMap_Basic(t *testing.T) {
 	}
 	if got["count"] != float64(3) {
 		t.Fatalf("count mismatch: got=%v", got["count"])
-	}
-}
-
-func TestBuilderPool_ResetOnReuse(t *testing.T) {
-	b := getBuilder()
-	b.WriteString("stale")
-	putBuilder(b)
-
-	b2 := getBuilder()
-	defer putBuilder(b2)
-	if b2.Len() != 0 {
-		t.Fatalf("expected reset builder, got len=%d", b2.Len())
 	}
 }

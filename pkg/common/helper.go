@@ -26,8 +26,7 @@ func StructToMap[T any](v T) (map[string]any, error) {
 }
 
 func BuildURL(api, path, query string) string {
-	b := getBuilder()
-	defer putBuilder(b)
+	var b strings.Builder
 
 	b.WriteString(api)
 	b.WriteString(path)
@@ -63,12 +62,22 @@ func SortKeys(params map[string]any) []string {
 }
 
 func BuildQueryParams(keys []string, params map[string]any) string {
+	return buildQueryParams(keys, params, true)
+}
+
+// BuildQueryParamsRaw는 BuildQueryParams와 동일한 정렬/구분자를 사용하되
+// 키와 값을 URL 인코딩하지 않은 원본 쿼리 문자열을 반환합니다.
+// Upbit query_hash 서명처럼 인코딩 전 쿼리 문자열이 필요한 경우 사용합니다.
+func BuildQueryParamsRaw(keys []string, params map[string]any) string {
+	return buildQueryParams(keys, params, false)
+}
+
+func buildQueryParams(keys []string, params map[string]any, encode bool) string {
 	if len(keys) == 0 {
 		return ""
 	}
 
-	b := getBuilder()
-	defer putBuilder(b)
+	var b strings.Builder
 
 	for _, k := range keys {
 		val := params[k]
@@ -80,24 +89,24 @@ func BuildQueryParams(keys []string, params map[string]any) string {
 		switch v := val.(type) {
 		case []string:
 			for _, s := range v {
-				appendKeyValue(b, k, s)
+				appendQueryValue(&b, k, s, encode)
 			}
 		case []int:
 			for _, n := range v {
-				appendKeyValue(b, k, strconv.Itoa(n))
+				appendQueryValue(&b, k, strconv.Itoa(n), encode)
 			}
 		case []int64:
 			for _, n := range v {
-				appendKeyValue(b, k, strconv.FormatInt(n, 10))
+				appendQueryValue(&b, k, strconv.FormatInt(n, 10), encode)
 			}
 		case []float64:
 			for _, f := range v {
 				// 'f', -1 은 가장 정밀하면서도 불필요한 0을 제거한 포맷입니다.
-				appendKeyValue(b, k, strconv.FormatFloat(f, 'f', -1, 64))
+				appendQueryValue(&b, k, strconv.FormatFloat(f, 'f', -1, 64), encode)
 			}
 		case []bool:
 			for _, boolVal := range v {
-				appendKeyValue(b, k, strconv.FormatBool(boolVal))
+				appendQueryValue(&b, k, strconv.FormatBool(boolVal), encode)
 			}
 		case []any:
 			// 만약 데이터 소스가 map[string]any라 슬라이스 내부도 any일 경우를 대비
@@ -105,11 +114,11 @@ func BuildQueryParams(keys []string, params map[string]any) string {
 				if item == nil {
 					continue
 				}
-				appendKeyValue(b, k, queryValueString(item))
+				appendQueryValue(&b, k, queryValueString(item), encode)
 			}
 
 		default:
-			appendKeyValue(b, k, queryValueString(v))
+			appendQueryValue(&b, k, queryValueString(v), encode)
 		}
 	}
 
@@ -153,13 +162,23 @@ func queryValueString(v any) string {
 	}
 }
 
-func appendKeyValue(b *strings.Builder, key, value string) {
+func appendQueryValue(b *strings.Builder, key, value string, encode bool) {
 	if b.Len() > 0 {
 		b.WriteByte('&')
 	}
-	b.WriteString(escapeQueryKey(key))
+	if encode {
+		b.WriteString(escapeQueryKey(key))
+		b.WriteByte('=')
+		b.WriteString(escapeQueryValue(value))
+		return
+	}
+	b.WriteString(key)
 	b.WriteByte('=')
-	b.WriteString(escapeQueryValue(value))
+	b.WriteString(value)
+}
+
+func appendKeyValue(b *strings.Builder, key, value string) {
+	appendQueryValue(b, key, value, true)
 }
 
 func escapeQueryValue(value string) string {
@@ -179,8 +198,7 @@ func BuildBodyParams(keys []string, params map[string]any) (string, error) {
 		return "", nil
 	}
 
-	b := getBuilder() // 앞서 만든 sync.Pool 사용
-	defer putBuilder(b)
+	var b strings.Builder
 
 	b.WriteByte('{')
 	first := true
@@ -197,11 +215,11 @@ func BuildBodyParams(keys []string, params map[string]any) (string, error) {
 
 		// 1. Key 작성 (이스케이프 처리 포함)
 		b.WriteByte('"')
-		writeEscapedJSONString(b, k)
+		writeEscapedJSONString(&b, k)
 		b.WriteString("\":")
 
 		// 2. Value 작성 (타입별 최적화)
-		if err := writeJSONValue(b, val); err != nil {
+		if err := writeJSONValue(&b, val); err != nil {
 			return "", err
 		}
 

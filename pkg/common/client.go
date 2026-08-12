@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/DevNewbie1826/krex/pkg/common/gzipclient"
@@ -27,6 +29,7 @@ type BaseClient struct {
 
 	debugWriter          io.Writer
 	debugBodyPreviewSize int
+	debugMu              sync.Mutex
 }
 
 type Signer func(bc *BaseClient, keys []string, params map[string]any, req *http.Request) error
@@ -116,14 +119,29 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 	}
 
 	if p.debugWriter != nil {
+		p.debugMu.Lock()
 		writeDebugRequest(p.debugWriter, req)
+		p.debugMu.Unlock()
 	}
 
 	res, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("API 요청 실패: %w", err)
 	}
-	defer drainAndClose(res.Body)
+
+	// Only drain the response body once it has been fully consumed (reading to
+	// EOF recycles the connection for keep-alive). Early-return paths such as
+	// result == nil or a matched ErrorDecoder may leave a slow or unbounded
+	// stream behind, so those close the body directly instead of waiting for
+	// EOF that may never arrive.
+	bodyFullyRead := false
+	defer func() {
+		if bodyFullyRead {
+			drainAndClose(res.Body)
+			return
+		}
+		_ = res.Body.Close()
+	}()
 
 	var body []byte
 	isDebug := p.debugWriter != nil
@@ -133,8 +151,11 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 		if err != nil {
 			return fmt.Errorf("응답 본문 읽기 실패: %w", err)
 		}
+		bodyFullyRead = true
 
+		p.debugMu.Lock()
 		writeDebugResponse(p.debugWriter, res, body, p.debugBodyPreviewSize)
+		p.debugMu.Unlock()
 	}
 
 	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
@@ -184,6 +205,7 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 	if err != nil {
 		return fmt.Errorf("응답 본문 읽기 실패: %w", err)
 	}
+	bodyFullyRead = true
 
 	if err := json.NewDecoder(bytes.NewReader(decodedBody)).Decode(result); err != nil {
 		if errors.Is(err, io.EOF) {
@@ -210,8 +232,45 @@ func shouldMaskHeader(key string) bool {
 	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "api-key") || strings.Contains(lower, "api_key")
 }
 
+func shouldMaskQueryKey(key string) bool {
+	lower := strings.ToLower(key)
+	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "key")
+}
+
+// redactedURL returns the URL string with values of credential-bearing query
+// parameters (e.g. access_token, api_key, client_secret) replaced by
+// "[redacted]" so debug output never leaks reusable credentials. Non-sensitive
+// parameters and the raw query ordering are preserved as sent.
+func redactedURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if u.RawQuery == "" {
+		return u.String()
+	}
+
+	parts := strings.Split(u.RawQuery, "&")
+	for i, part := range parts {
+		rawKey, _, _ := strings.Cut(part, "=")
+		if rawKey == "" {
+			continue
+		}
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			key = rawKey
+		}
+		if shouldMaskQueryKey(key) {
+			parts[i] = rawKey + "=[redacted]"
+		}
+	}
+
+	cp := *u
+	cp.RawQuery = strings.Join(parts, "&")
+	return cp.String()
+}
+
 func writeDebugRequest(w io.Writer, req *http.Request) {
-	fmt.Fprintf(w, "[REQUEST] %s %s\n", req.Method, req.URL.String())
+	fmt.Fprintf(w, "[REQUEST] %s %s\n", req.Method, redactedURL(req.URL))
 	fmt.Fprintf(w, "[REQUEST] Content-Length: %d\n", req.ContentLength)
 	fmt.Fprintln(w, "[REQUEST] Headers:")
 	for name, values := range req.Header {

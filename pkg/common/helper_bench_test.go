@@ -66,20 +66,18 @@ func BenchmarkWriteEscapedString(b *testing.B) {
 	b.Run("optimized", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			sb := getBuilder()
-			writeEscapedString(sb, input)
+			var sb strings.Builder
+			writeEscapedString(&sb, input)
 			benchmarkSink = sb.String()
-			putBuilder(sb)
 		}
 	})
 
 	b.Run("legacy", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			sb := getBuilder()
-			legacyWriteEscapedString(sb, input)
+			var sb strings.Builder
+			legacyWriteEscapedString(&sb, input)
 			benchmarkSink = sb.String()
-			putBuilder(sb)
 		}
 	})
 }
@@ -108,8 +106,7 @@ func legacyBuildQueryParams(keys []string, params map[string]any) string {
 		return ""
 	}
 
-	b := getBuilder()
-	defer putBuilder(b)
+	var b strings.Builder
 
 	for _, k := range keys {
 		val := params[k]
@@ -120,30 +117,30 @@ func legacyBuildQueryParams(keys []string, params map[string]any) string {
 		switch v := val.(type) {
 		case []string:
 			for _, s := range v {
-				appendKeyValue(b, k, s)
+				appendKeyValue(&b, k, s)
 			}
 		case []int:
 			for _, n := range v {
-				appendKeyValue(b, k, strconv.Itoa(n))
+				appendKeyValue(&b, k, strconv.Itoa(n))
 			}
 		case []int64:
 			for _, n := range v {
-				appendKeyValue(b, k, strconv.FormatInt(n, 10))
+				appendKeyValue(&b, k, strconv.FormatInt(n, 10))
 			}
 		case []float64:
 			for _, f := range v {
-				appendKeyValue(b, k, strconv.FormatFloat(f, 'f', -1, 64))
+				appendKeyValue(&b, k, strconv.FormatFloat(f, 'f', -1, 64))
 			}
 		case []bool:
 			for _, boolVal := range v {
-				appendKeyValue(b, k, strconv.FormatBool(boolVal))
+				appendKeyValue(&b, k, strconv.FormatBool(boolVal))
 			}
 		case []any:
 			for _, item := range v {
 				if item == nil {
 					continue
 				}
-				appendKeyValue(b, k, fmt.Sprint(item))
+				appendKeyValue(&b, k, fmt.Sprint(item))
 			}
 		default:
 			var strVal string
@@ -161,7 +158,7 @@ func legacyBuildQueryParams(keys []string, params map[string]any) string {
 			default:
 				strVal = fmt.Sprint(tv)
 			}
-			appendKeyValue(b, k, strVal)
+			appendKeyValue(&b, k, strVal)
 		}
 	}
 
