@@ -3,6 +3,7 @@ package gzipclient
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,9 @@ import (
 
 	"github.com/klauspost/compress/gzip"
 )
+
+// errReadClosed는 Close 이후에 Read를 호출하면 반환되는 에러입니다.
+var errReadClosed = errors.New("닫힌 응답 바디에서 Read 호출")
 
 // gzPool은 gzip.Reader 객체 재사용으로 GC 부담을 줄입니다.
 var gzPool = sync.Pool{
@@ -48,48 +52,21 @@ func (t *gzipTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return res, nil
 	}
 
-	// 빈 바디인 경우 gzip.Reader.Reset이 EOF 에러를 반환할 수 있으므로
-	// Content-Length가 명시적으로 0인 경우 원본 응답을 그대로 반환합니다.
+	// Content-Length가 명시적으로 0인 경우 빈 바디이므로 원본 응답을 그대로 반환합니다.
+	// (Content-Length가 없는 chunked 빈 바디는 첫 Read에서 EOF로 처리됩니다)
 	if res.ContentLength == 0 {
 		res.Header.Del("Content-Encoding")
 		return res, nil
 	}
 
-	// Content-Length 헤더가 없는 경우(-1), 실제로 데이터가 존재하는지 확인합니다.
-	// Transfer-Encoding: chunked 등에서 빈 바디가 올 수 있으므로
-	// bufio.Reader의 Peek을 사용하여 1바이트라도 데이터가 있는지 검사합니다.
-	if res.ContentLength < 0 {
-		bufReader := bufio.NewReader(res.Body)
-		res.Body = struct {
-			io.Reader
-			io.Closer
-		}{bufReader, res.Body}
-
-		if _, err := bufReader.Peek(1); err != nil {
-			if err == io.EOF {
-				// 실제로 빈 바디인 경우
-				res.Header.Del("Content-Encoding")
-				return res, nil
-			}
-			// 기타 에러는 그대로 반환
-			return nil, fmt.Errorf("응답 바디 확인 실패: %w", err)
-		}
-		// 데이터가 존재하면 gzip 처리 계속 진행 (res.Body는 이미 bufio.Reader로 래핑됨)
-	}
-
-	// Pool에서 gzip.Reader를 가져옵니다.
+	// gzip.Reader 초기화는 첫 Read까지 지연합니다.
+	// chunked 응답이 첫 바디 바이트를 보내기 전이라도 헤더 수신 직후
+	// RoundTrip이 반환되어 호출자가 헤더를 확인하거나 응답을 바로 닫을 수 있습니다.
 	gz := gzPool.Get().(*gzip.Reader)
 	origBody := res.Body
-	if err := gz.Reset(origBody); err != nil {
-		gzPool.Put(gz)
-		_ = origBody.Close()
-		return nil, fmt.Errorf("gzip reader 초기화 실패: %w", err)
-	}
-
-	// 응답 본문을 압축 해제 스트림으로 교체합니다.
 	res.Body = &pooledReadCloser{
-		gz:     gz,
-		closer: origBody,
+		body: origBody,
+		gz:   gz,
 	}
 
 	// 불필요한 응답 헤더를 제거합니다.
@@ -99,24 +76,141 @@ func (t *gzipTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return res, nil
 }
 
-// pooledReadCloser는 Close 시 gzip.Reader를 풀에 반환하는 ReadCloser입니다.
+// pooledReadCloser는 첫 Read 시점에 gzip.Reader를 초기화하는 ReadCloser입니다.
+// 두 개의 뮤텍스로 동시성을 제어합니다:
+//   - mu는 상태 필드(closed, initialized, err, bodyClosed)를 보호합니다.
+//   - readSerial은 Read를 직렬화하여 gzip.Reader가 동시에 사용되지 않게 합니다.
 type pooledReadCloser struct {
-	gz     *gzip.Reader
-	closer io.Closer
+	body io.ReadCloser
+	gz   *gzip.Reader
+
+	// mu는 상태 필드(closed, initialized, err, bodyClosed)를 보호합니다.
+	mu sync.Mutex
+	// readSerial은 Read 호출을 직렬화합니다.
+	// init과 gz.Read는 이 뮤텍스를 잡은 채 실행되므로 p.gz는 절대 동시에 사용되지 않습니다.
+	readSerial sync.Mutex
+	// closed는 Close가 호출되었는지 여부입니다.
+	closed bool
+	// initialized는 gz.Reset이 성공했는지 여부입니다.
+	initialized bool
+	// err은 초기화 실패 시의 sticky 에러입니다 (빈 바디는 io.EOF).
+	err error
+	// bodyClosed는 원본 응답 본문이 이미 닫혔는지 여부입니다 (이중 Close 방지).
+	bodyClosed bool
 }
 
+// Read는 첫 호출에서 gzip.Reader를 초기화한 뒤 압축을 해제한 데이터를 반환합니다.
 func (p *pooledReadCloser) Read(buf []byte) (int, error) {
-	return p.gz.Read(buf)
+	// readSerial을 잡은 채 init과 gz.Read를 수행하므로 p.gz는 한 번에
+	// 하나의 고루틴만 사용합니다. Close도 readSerial을 기다리므로
+	// Read 도중 gz가 풀에 반환되는 일이 없습니다.
+	p.readSerial.Lock()
+	defer p.readSerial.Unlock()
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return 0, errReadClosed
+	}
+	if p.err != nil {
+		err := p.err
+		p.mu.Unlock()
+		return 0, err
+	}
+	p.mu.Unlock()
+
+	// init과 gz.Read는 mu를 잡지 않고 readSerial만 잡은 채 실행합니다.
+	var n int
+	var err error
+	if !p.initialized {
+		if err = p.init(); err != nil {
+			p.mu.Lock()
+			p.err = err
+			p.mu.Unlock()
+			return 0, err
+		}
+	}
+	n, err = p.gz.Read(buf)
+	return n, err
+}
+
+// init은 gzip.Reader를 원본 응답 본문에 연결합니다.
+// 빈 바디(EOF)는 정상적인 빈 응답으로 간주하여 io.EOF를 반환하고,
+// 그 외 초기화 실패 시 원본 본문을 닫은 뒤 에러를 반환합니다.
+func (p *pooledReadCloser) init() error {
+	// bufio로 감싸 실제 데이터 존재 여부를 확인합니다.
+	// (Peek은 첫 Read 시점에만 수행되므로 RoundTrip의 반환을 지연시키지 않습니다)
+	bufReader := bufio.NewReader(p.body)
+	if _, err := bufReader.Peek(1); err != nil {
+		if err == io.EOF {
+			// 실제로 빈 바디인 경우 — 정상적인 빈 응답으로 처리합니다.
+			return io.EOF
+		}
+		// 기타 에러는 원본 본문을 닫고 실패를 반환합니다.
+		// (호출자가 이후 Close로 본문을 다시 닫아도 무해하도록 once-only로 닫습니다)
+		_ = p.closeBody()
+		return fmt.Errorf("응답 바디 확인 실패: %w", err)
+	}
+
+	if err := p.gz.Reset(bufReader); err != nil {
+		_ = p.closeBody()
+		return fmt.Errorf("gzip reader 초기화 실패: %w", err)
+	}
+	p.mu.Lock()
+	p.initialized = true
+	p.mu.Unlock()
+	return nil
+}
+
+// closeBody는 원본 응답 본문을 정확히 한 번만 닫습니다.
+// init의 초기화 실패 경로와 Close 양쪽에서 호출될 수 있으므로,
+// 이미 닫힌 경우 두 번째 닫기는 무시합니다.
+func (p *pooledReadCloser) closeBody() error {
+	p.mu.Lock()
+	if p.bodyClosed {
+		p.mu.Unlock()
+		return nil
+	}
+	p.bodyClosed = true
+	body := p.body
+	p.mu.Unlock()
+	return body.Close()
 }
 
 // Close는 gzip.Reader를 풀에 반환하고 원본 응답 본문을 닫습니다.
-// HTTP/1.1 Keep-Alive 커넥션 재사용을 위해 남은 데이터를 모두 소진(Draining)한 후 닫습니다.
+// std net/http와 동일하게 스트림 전체를 소진(drain)하지 않으므로
+// 대용량/스트리밍 응답에서도 즉시 반환합니다.
+//
+// 순서가 중요합니다:
+//  1. 먼저 원본 응답 본문을 닫아 네트워크 Read에 블로킹된 in-flight Read를
+//     즉시 깨웁니다. 그래야 아래 readSerial 대기가 무한정 블로킹되지 않습니다.
+//  2. readSerial을 획득해 in-flight Read가 끝날 때까지 기다립니다.
+//     (본문이 이미 닫혔으므로 그 Read는 곧 반환됩니다)
+//  3. gzip.Reader를 닫고 풀에 반환합니다. readSerial 덕분에 Read가
+//     풀에 반환된 Reader를 사용하는 일은 없습니다.
 func (p *pooledReadCloser) Close() error {
-	// Keep-Alive 커넥션 재사용을 위해 남은 데이터를 모두 읽어 소진합니다.
-	_, _ = io.Copy(io.Discard, p.gz)
-	_ = p.gz.Close()
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	p.closed = true
+	p.mu.Unlock()
+
+	// STEP 1: 본문을 먼저 닫아 in-flight Read를 깨웁니다.
+	p.closeBody()
+
+	// STEP 2: in-flight Read가 끝날 때까지 기다립니다.
+	// 본문이 이미 닫혀 있으므로 Read는 곧 반환되어 이 대기는 유한합니다.
+	p.readSerial.Lock()
+	if p.initialized {
+		_ = p.gz.Close()
+	}
 	gzPool.Put(p.gz)
-	return p.closer.Close()
+	p.readSerial.Unlock()
+
+	// 본문은 위 closeBody에서 정확히 한 번 닫았습니다.
+	return nil
 }
 
 // New는 gzip 압축을 자동 처리하는 http.Client를 반환합니다.
