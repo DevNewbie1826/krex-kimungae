@@ -53,6 +53,14 @@ func (c *BaseWsClient) monitorConnection() {
 			continue
 		}
 
+		// Capture the connection generation before replaying: a disconnect
+		// during replay bumps it and re-arms replayPending, so clearing the
+		// flag unconditionally would overwrite that newer state and the
+		// replacement connection would never replay the subscriptions. The
+		// post-replay clear (clearReplayPendingIfLive) runs under replayMu,
+		// atomically with the disconnect's bump-and-set, so a disconnect
+		// during replay is always observed.
+		replayGen := c.connGen.Load()
 		if err := c.replaySubscriptions(); err != nil {
 			if errors.Is(err, ErrStopped) {
 				return
@@ -71,8 +79,32 @@ func (c *BaseWsClient) monitorConnection() {
 			continue
 		}
 
-		c.replayPending.Store(false)
+		c.clearReplayPendingIfLive(replayGen)
 		replayAttempt = 0
+	}
+}
+
+// clearReplayPendingIfLive clears the replayPending flag only when the replay
+// is known to have run on the live connection: the generation captured before
+// the replay must still match AND the connection must still be connected. The
+// generation alone is not enough — the monitor captures it outside replayMu,
+// so a disconnect landing between the monitor's connected-check and that
+// capture leaves the captured generation equal to the post-disconnect one. In
+// that case the gen check alone would clear the flag, and the reconnected
+// monitor would never replay the subscriptions onto the new connection.
+// Requiring the connection to still be live (isConnected && conn != nil) makes
+// the clear conditional on the SAME connection the replay ran on; if a
+// disconnect already tore it down, replayPending stays set so the next monitor
+// cycle replays onto the new live connection. replayMu is held so the
+// check+clear is atomic with transitionDisconnected's generation bump +
+// replayPending set (lock order replayMu → stateMu, same as
+// transitionDisconnected).
+func (c *BaseWsClient) clearReplayPendingIfLive(replayGen uint64) {
+	c.replayMu.Lock()
+	defer c.replayMu.Unlock()
+
+	if c.connGen.Load() == replayGen && c.isConnected.Load() && c.currentConn() != nil {
+		c.replayPending.Store(false)
 	}
 }
 
@@ -226,6 +258,11 @@ func (c *BaseWsClient) runWriterLoop() {
 			}
 
 		case <-c.ctx.Done():
+			// Terminal shutdown: best-effort release of any payloads still
+			// queued. closeSendQueue (called from Disconnect under sendMu)
+			// performs the authoritative drain and closes the channel; the
+			// writer never closes it itself.
+			c.drainSendQueue()
 			return
 		}
 	}

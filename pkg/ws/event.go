@@ -16,12 +16,26 @@ func (w *eventWrapper) OnOpen(c *gws.Conn) {
 }
 
 func (w *eventWrapper) OnClose(c *gws.Conn, err error) {
+	// gws passes the stored read error (peer reset, protocol violation, EOF)
+	// through OnClose. A peer close frame is delivered as *gws.CloseError —
+	// including a normal code-1000 shutdown whose Error() is nonempty — so it
+	// is not a read failure and must not be reported. Report only genuine
+	// read-loop failures: a non-empty, non-close-frame error while the client
+	// is not shutting down.
+	var ce *gws.CloseError
+	isCloseFrame := errors.As(err, &ce)
+	if err != nil && !errors.Is(err, gws.ErrConnClosed) && !isCloseFrame && w.c.ctx.Err() == nil && err.Error() != "" {
+		w.c.reportError(err)
+	}
 	w.c.transitionDisconnected(c)
 }
 
 func (w *eventWrapper) OnPing(c *gws.Conn, payload []byte) {
 	w.c.updateHeartbeat()
-	if err := w.c.enqueueSend(gws.OpcodePong, nil); err != nil {
+	// RFC 6455 §5.5.3: a Pong answering a Ping must carry identical data.
+	// enqueueSend copies non-empty payloads, so the queued Pong stays valid
+	// after gws reuses its read buffer.
+	if err := w.c.enqueueSend(gws.OpcodePong, payload); err != nil {
 		w.c.reportError(err)
 		if !errors.Is(err, ErrStopped) {
 			w.c.transitionDisconnected(c)
