@@ -169,12 +169,13 @@ type TradeTick struct {
 	Market           string  `json:"market"`             // 마켓 ID
 	TradeDateUtc     string  `json:"trade_date_utc"`     // 체결 일자 (UTC)
 	TradeTimeUtc     string  `json:"trade_time_utc"`     // 체결 시각 (UTC)
-	Timestamp        int     `json:"timestamp"`          // 체결 타임스탬프
-	TradePrice       int     `json:"trade_price"`        // 체결 가격
+	Timestamp        int64   `json:"timestamp"`          // 체결 타임스탬프
+	TradePrice       float64 `json:"trade_price"`        // 체결 가격
 	TradeVolume      float64 `json:"trade_volume"`       // 체결량
-	PrevClosingPrice int     `json:"prev_closing_price"` // 전일 종가
-	ChanePrice       int     `json:"chane_price"`        // 변동 가격
+	PrevClosingPrice float64 `json:"prev_closing_price"` // 전일 종가
+	ChangePrice      float64 `json:"change_price"`       // 변동 가격
 	AskBid           string  `json:"ask_bid"`            // 매수/매도 (ASK: 매도, BID: 매수)
+	SequentialID     int64   `json:"sequential_id"`      // 체결 고유 ID (페이지네이션 커서)
 }
 
 // RecentTradesResponse 최근 체결 내역 응답

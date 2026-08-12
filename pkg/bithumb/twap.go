@@ -20,7 +20,7 @@ type TwapOrderResponse struct {
 	AlgoOrderID string `json:"algo_order_id"` // TWAP 주문 ID
 }
 
-// TwapOrderRequest TWAP 주문 요청 (POST /v2/twap)
+// TwapOrderRequest TWAP 주문 요청 (POST /v1/twap)
 func (c *Client) TwapOrderRequest(ctx context.Context, req TwapOrderRequest) (*TwapOrderResponse, error) {
 	params := map[string]any{
 		"market":    req.Market,
@@ -32,7 +32,7 @@ func (c *Client) TwapOrderRequest(ctx context.Context, req TwapOrderRequest) (*T
 	}
 
 	var result TwapOrderResponse
-	if err := c.DoBody(ctx, http.MethodPost, true, "/v2/twap", params, &result); err != nil {
+	if err := c.DoBody(ctx, http.MethodPost, true, "/v1/twap", params, &result); err != nil {
 		return nil, err
 	}
 
@@ -49,14 +49,14 @@ type CancelTwapOrderResponse struct {
 	AlgoOrderID string `json:"algo_order_id"` // 취소된 TWAP 주문 ID
 }
 
-// CancelTwapOrder TWAP 주문 취소 (DELETE /v2/twap)
+// CancelTwapOrder TWAP 주문 취소 (DELETE /v1/twap)
 func (c *Client) CancelTwapOrder(ctx context.Context, req CancelTwapOrderRequest) (*CancelTwapOrderResponse, error) {
 	query := map[string]any{
 		"algo_order_id": req.AlgoOrderID,
 	}
 
 	var result CancelTwapOrderResponse
-	if err := c.DoQuery(ctx, http.MethodDelete, true, "/v2/twap", query, &result); err != nil {
+	if err := c.DoQuery(ctx, http.MethodDelete, true, "/v1/twap", query, &result); err != nil {
 		return nil, err
 	}
 
@@ -90,7 +90,7 @@ type ListTwapOrdersRequest struct {
 	State   string   `json:"state"`    // 주문 상태 (Optional)
 	NextKey string   `json:"next_key"` // 다음 페이지 조회를 위한 커서 값 (Optional)
 	Limit   int      `json:"limit"`    // 개수 제한 (Optional)
-	OrderBy int      `json:"order_by"` // 정렬방식 (Optional)
+	OrderBy string   `json:"order_by"` // 정렬방식 (asc, desc) (Optional)
 }
 
 // ListTwapOrdersResponse TWAP 주문내역 조회 응답
@@ -100,7 +100,7 @@ type ListTwapOrdersResponse struct {
 	Data    []TwapOrderInfo `json:"data"`     // TWAP 주문 목록
 }
 
-// ListTwapOrders TWAP 주문내역 조회 (GET /v2/twap)
+// ListTwapOrders TWAP 주문내역 조회 (GET /v1/twap)
 func (c *Client) ListTwapOrders(ctx context.Context, req ListTwapOrdersRequest) (*ListTwapOrdersResponse, error) {
 	query := make(map[string]any)
 	if req.Market != "" {
@@ -118,12 +118,12 @@ func (c *Client) ListTwapOrders(ctx context.Context, req ListTwapOrdersRequest) 
 	if req.Limit > 0 {
 		query["limit"] = req.Limit
 	}
-	if req.OrderBy > 0 {
+	if req.OrderBy != "" {
 		query["order_by"] = req.OrderBy
 	}
 
 	var result ListTwapOrdersResponse
-	if err := c.DoQuery(ctx, http.MethodGet, true, "/v2/twap", query, &result); err != nil {
+	if err := c.DoQuery(ctx, http.MethodGet, true, "/v1/twap", query, &result); err != nil {
 		return nil, err
 	}
 

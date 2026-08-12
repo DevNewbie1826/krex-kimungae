@@ -11,16 +11,17 @@ type DailyCandle struct {
 	Market               string  `json:"market"`                  // 마켓 ID
 	CandleDateTimeUtc    string  `json:"candle_date_time_utc"`    // 캔들 기준 시각 (UTC)
 	CandleDateTimeKst    string  `json:"candle_date_time_kst"`    // 캔들 기준 시각 (KST)
-	OpeningPrice         int     `json:"opening_price"`           // 시가
-	HighPrice            int     `json:"high_price"`              // 고가
-	LowPrice             int     `json:"low_price"`               // 저가
-	TradePrice           int     `json:"trade_price"`             // 종가
-	Timestamp            int     `json:"timestamp"`               // 타임스탬프
+	OpeningPrice         float64 `json:"opening_price"`           // 시가
+	HighPrice            float64 `json:"high_price"`              // 고가
+	LowPrice             float64 `json:"low_price"`               // 저가
+	TradePrice           float64 `json:"trade_price"`             // 종가
+	Timestamp            int64   `json:"timestamp"`               // 타임스탬프
 	CandleAccTradePrice  float64 `json:"candle_acc_trade_price"`  // 누적 체결 금액
 	CandleAccTradeVolume float64 `json:"candle_acc_trade_volume"` // 누적 체결량
-	PrevClosingPrice     int     `json:"prev_closing_price"`      // 전일 종가
-	ChangePrice          int     `json:"change_price"`            // 전일 대비 변동 가격
+	PrevClosingPrice     float64 `json:"prev_closing_price"`      // 전일 종가
+	ChangePrice          float64 `json:"change_price"`            // 전일 대비 변동 가격
 	ChangeRate           float64 `json:"change_rate"`             // 전일 대비 변동률
+	ConvertedTradePrice  float64 `json:"converted_trade_price"`   // 종가 환산 가격 (convertingPriceUnit 옵션 사용 시)
 }
 
 // DailyCandleResponse 일 캔들 응답
@@ -62,11 +63,11 @@ type MinuteCandle struct {
 	Market               string  `json:"market"`                  // 마켓 ID
 	CandleDateTimeUtc    string  `json:"candle_date_time_utc"`    // 캔들 기준 시각 (UTC)
 	CandleDateTimeKst    string  `json:"candle_date_time_kst"`    // 캔들 기준 시각 (KST)
-	OpeningPrice         int     `json:"opening_price"`           // 시가
-	HighPrice            int     `json:"high_price"`              // 고가
-	LowPrice             int     `json:"low_price"`               // 저가
-	TradePrice           int     `json:"trade_price"`             // 종가
-	Timestamp            int     `json:"timestamp"`               // 타임스탬프
+	OpeningPrice         float64 `json:"opening_price"`           // 시가
+	HighPrice            float64 `json:"high_price"`              // 고가
+	LowPrice             float64 `json:"low_price"`               // 저가
+	TradePrice           float64 `json:"trade_price"`             // 종가
+	Timestamp            int64   `json:"timestamp"`               // 타임스탬프
 	CandleAccTradePrice  float64 `json:"candle_acc_trade_price"`  // 누적 체결 금액
 	CandleAccTradeVolume float64 `json:"candle_acc_trade_volume"` // 누적 체결량
 	Unit                 int     `json:"unit"`                    // 분 단위
@@ -110,11 +111,11 @@ type WeeklyCandle struct {
 	Market               string  `json:"market"`                  // 마켓 ID
 	CandleDateTimeUtc    string  `json:"candle_date_time_utc"`    // 캔들 기준 시각 (UTC)
 	CandleDateTimeKst    string  `json:"candle_date_time_kst"`    // 캔들 기준 시각 (KST)
-	OpeningPrice         int     `json:"opening_price"`           // 시가
-	HighPrice            int     `json:"high_price"`              // 고가
-	LowPrice             int     `json:"low_price"`               // 저가
-	TradePrice           int     `json:"trade_price"`             // 종가
-	Timestamp            int     `json:"timestamp"`               // 타임스탬프
+	OpeningPrice         float64 `json:"opening_price"`           // 시가
+	HighPrice            float64 `json:"high_price"`              // 고가
+	LowPrice             float64 `json:"low_price"`               // 저가
+	TradePrice           float64 `json:"trade_price"`             // 종가
+	Timestamp            int64   `json:"timestamp"`               // 타임스탬프
 	CandleAccTradePrice  float64 `json:"candle_acc_trade_price"`  // 누적 체결 금액
 	CandleAccTradeVolume float64 `json:"candle_acc_trade_volume"` // 누적 체결량
 	FirstDayOfPeriod     string  `json:"first_day_of_period"`     // 기간의 시작일
@@ -155,11 +156,11 @@ type MonthlyCandle struct {
 	Market               string  `json:"market"`                  // 마켓 ID
 	CandleDateTimeUtc    string  `json:"candle_date_time_utc"`    // 캔들 기준 시각 (UTC)
 	CandleDateTimeKst    string  `json:"candle_date_time_kst"`    // 캔들 기준 시각 (KST)
-	OpeningPrice         int     `json:"opening_price"`           // 시가
-	HighPrice            int     `json:"high_price"`              // 고가
-	LowPrice             int     `json:"low_price"`               // 저가
-	TradePrice           int     `json:"trade_price"`             // 종가
-	Timestamp            int     `json:"timestamp"`               // 타임스탬프
+	OpeningPrice         float64 `json:"opening_price"`           // 시가
+	HighPrice            float64 `json:"high_price"`              // 고가
+	LowPrice             float64 `json:"low_price"`               // 저가
+	TradePrice           float64 `json:"trade_price"`             // 종가
+	Timestamp            int64   `json:"timestamp"`               // 타임스탬프
 	CandleAccTradePrice  float64 `json:"candle_acc_trade_price"`  // 누적 체결 금액
 	CandleAccTradeVolume float64 `json:"candle_acc_trade_volume"` // 누적 체결량
 	FirstDayOfPeriod     string  `json:"first_day_of_period"`     // 기간의 시작일
