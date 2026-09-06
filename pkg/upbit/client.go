@@ -69,40 +69,26 @@ func (e ErrorResponse) Error() string {
 
 func decodeError(r io.Reader, statusCode int) (bool, error) {
 	var errResp ErrorResponse
-	// 본문을 디코딩 시도
 	if err := json.NewDecoder(r).Decode(&errResp); err == nil {
-		// error.name 존재 시 상세 반환
-		if strings.TrimSpace(errResp.ErrorInfo.Name) != "" {
-			return true, errResp
-		}
-		// error.name이 없어도 error.message가 유효하면 상세 반환
-		if strings.TrimSpace(errResp.ErrorInfo.Message) != "" {
+		if strings.TrimSpace(errResp.ErrorInfo.Name) != "" || strings.TrimSpace(errResp.ErrorInfo.Message) != "" {
 			return true, errResp
 		}
 	}
-	// 둘 다 없거나 디코딩 실패면 폴백
 	return false, nil
 }
 
-// hashPool은 sha512.new()로 생성된 hash.Hash 객체를 재사용하기 위한 sync.Pool입니다.
-// 해시 객체 생성에 따르는 오버헤드를 줄여 성능을 향상시킵니다.
 var hashPool = sync.Pool{
 	New: func() any {
-		// 풀에 사용 가능한 객체가 없을 때 새로운 해시 객체를 생성합니다.
 		return sha512.New()
 	},
 }
 
-// getHash는 풀에서 해시 객체를 가져와 리셋한 후 반환합니다.
 func getHash() hash.Hash {
-	// 풀에서 객체를 가져옵니다. 타입 단언을 통해 hash.Hash로 변환합니다.
 	h := hashPool.Get().(hash.Hash)
-	// 이전에 사용했던 데이터가 남아있지 않도록 해시 상태를 초기화합니다.
 	h.Reset()
 	return h
 }
 
-// putHash는 사용이 끝난 해시 객체를 다시 풀에 반환합니다.
 func putHash(h hash.Hash) {
 	hashPool.Put(h)
 }
