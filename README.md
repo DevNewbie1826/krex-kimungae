@@ -14,15 +14,18 @@
 
 ```text
 .
+├── main.go                 # 루트 실행 예제 (go run ., 반복 잔고 조회)
 ├── cmd/                    # 실거래소 검증 실행 코드
 │   ├── verify_upbit/
-│   └── verify_bithumb/
+│   ├── verify_bithumb/
+│   └── soak_ws/            # WebSocket soak 테스트 러너
+├── auth_check/             # 실호출 인증·서명 검증 러너
 ├── pkg/
 │   ├── common/             # REST 공통 클라이언트/직렬화/gzipclient
 │   ├── upbit/              # Upbit REST API
 │   ├── bithumb/            # Bithumb REST API
 │   └── ws/                 # WebSocket 공통 런타임(초안)
-└── docs/                   # 거래소 API 문서 정리
+└── docs/                   # 거래소 API 문서 (미배포, gitignore 처리된 참고 자료)
 ```
 
 ## 요구 사항
@@ -52,6 +55,8 @@ BITHUMB_SECRET_KEY=...
 go run .
 ```
 
+루트 `main.go`는 양쪽 거래소의 잔고 조회(`GetAccounts`)를 반복 실행하는 읽기 전용 예제입니다. 실주문을 포함하는 검증 러너는 아래 "검증 커맨드" 섹션을 참고하세요.
+
 ## 사용 예시
 
 `krex`는 각 거래소별 API를 일관된 패턴으로 제공합니다. 아래는 주요 거래소별 튜토리얼입니다.
@@ -78,7 +83,7 @@ func main() {
 	client := upbit.NewClient(
 		"YOUR_ACCESS_KEY",
 		"YOUR_SECRET_KEY",
-		common.WithDebug(os.Stdout), 
+		common.WithDebug(os.Stdout),
 	)
 
 	ctx := context.Background()
@@ -148,7 +153,7 @@ func main() {
 
 ### 2. 빗썸(Bithumb) 사용 예시
 
-빗썸 클라이언트 사용법 역시 업비트와 구조적으로 완전히 동일합니다.
+빗썸 클라이언트 사용법 역시 업비트와 구조적으로 동일합니다.
 
 ```go
 package main
@@ -166,26 +171,27 @@ func main() {
 	client := bithumb.NewClient("YOUR_ACCESS_KEY", "YOUR_SECRET_KEY")
 	ctx := context.Background()
 
-	// 2. 잔고 조회
-	balance, err := client.GetBalance(ctx, &bithumb.GetBalanceRequest{
-		Currency: "BTC", // 특정 코인 자산 조회
-	})
+	// 2. 전체 계좌 잔고 조회
+	accounts, err := client.GetAccounts(ctx)
 	if err != nil {
 		log.Fatalf("잔고 조회 실패: %v", err)
 	}
-	fmt.Printf("BTC 보유량: %s, 주문 가능량: %s\n", balance.AvailableBtc, balance.AvailableKrw)
+	for _, acc := range accounts {
+		fmt.Printf("자산: %s, 주문 가능: %s, 묶인 수량: %s\n", acc.Currency, acc.Balance, acc.Locked)
+	}
 
 	// 3. 지정가 매수 주문 예시
-	orderRes, err := client.NewOrder(ctx, &bithumb.NewOrderRequest{
-		Market: "KRW-BTC",
-		Side:   "bid",       // 매수
-		Price:  "90000000",  // 90,000,000원
-		Volume: "0.01",      // 0.01개 매수
+	orderRes, err := client.PlaceOrder(ctx, bithumb.PlaceOrderRequest{
+		Market:    "KRW-BTC",
+		Side:      bithumb.SideBid,        // 매수
+		OrderType: bithumb.OrderTypeLimit, // 지정가
+		Price:     "90000000",             // 90,000,000원
+		Volume:    "0.01",                 // 0.01개 매수
 	})
 	if err != nil {
 		log.Fatalf("빗썸 주문 실패: %v", err)
 	}
-	fmt.Printf("빗썸 주문 접수 완료! UUID: %s\n", orderRes.Uuid)
+	fmt.Printf("빗썸 주문 접수 완료! OrderID: %s\n", orderRes.OrderId)
 }
 ```
 
@@ -201,6 +207,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/DevNewbie1826/krex/pkg/common"
@@ -211,31 +218,32 @@ func binanceErrorDecoder() common.ErrorDecoder {
 	return func(r io.Reader, statusCode int) (bool, error) {
 		// 바이낸스 에러 포맷 파싱 {"code": -1121, "msg": "Invalid symbol."}
 		// 일치하면 true와 커스텀 에러 리턴, 아니면 false 리턴
-		return false, nil 
+		return false, nil
 	}
 }
 
 func main() {
 	// 1. BaseClient를 사용하여 바이낸스 연동 클라이언트 셋업
-	client := &common.BaseClient{
-		Endpoint: "https://api.binance.com",
-		HttpClient: &http.Client{
-			Transport: &http.Transport{},
-		},
-		ErrorDecoder: binanceErrorDecoder(), // 거래소 전용 에러 디코더 주입
-		// HMAC 서명이 필요할 경우 Signer 함수 주입 가능
-	}
+	// (공개 API라 키/서명은 비워두고, 필요하면 Signer 함수를 주입)
+	client := common.NewClient(
+		"https://api.binance.com", // BaseUrl
+		"",                        // ApiKey
+		"",                        // ApiSecretKey
+		"",                        // Passphrase
+		nil,                       // Signer (공개 API는 불필요)
+		binanceErrorDecoder(),     // 거래소 전용 에러 디코더 주입
+	)
 
 	// 2. REST API 호출
 	var result struct {
 		Price string `json:"price"`
 		Mins  int    `json:"mins"`
 	}
-	
+
 	// GET /api/v3/avgPrice?symbol=BTCUSDT
 	query := map[string]any{"symbol": "BTCUSDT"}
 	err := client.DoQuery(context.Background(), http.MethodGet, false, "/api/v3/avgPrice", query, &result)
-	
+
 	if err != nil {
 		panic(err)
 	}
@@ -385,45 +393,45 @@ if err := client.ConnectContext(ctx); err != nil {
 ### Soak Test (overnight)
 
 - 목적: 장시간 수신 안정성 + 장애 주입(`ping_error` 또는 `toxiproxy`) 검증
-- 실행 스크립트: `scripts/soak_ws.sh`
-- 산출 로그: `.sisyphus/evidence/soak/<RUN_ID>/`
+- 실행: `go run ./cmd/soak_ws` (`SOAK_SUMMARY_FILE` 필수)
+- 산출물: 표준 출력의 JSON lines 실행 로그 + `SOAK_SUMMARY_FILE`에 기록되는 최종 집계 JSON
 
 실행 예시:
 
 ```bash
-SOAK_EXCHANGE=upbit SOAK_DURATION=8h SOAK_FAULT_MODE=ping_error scripts/soak_ws.sh
+SOAK_SUMMARY_FILE=/tmp/soak_summary.json SOAK_EXCHANGE=upbit SOAK_DURATION=8h SOAK_FAULT_MODE=ping_error go run ./cmd/soak_ws
 ```
 
 ```bash
-SOAK_EXCHANGE=upbit SOAK_DURATION=8h SOAK_FAULT_MODE=toxiproxy scripts/soak_ws.sh
+SOAK_SUMMARY_FILE=/tmp/soak_summary.json SOAK_EXCHANGE=upbit SOAK_DURATION=8h SOAK_FAULT_MODE=toxiproxy SOAK_TOXIPROXY_ADDR=127.0.0.1:8666 go run ./cmd/soak_ws
 ```
+
+`toxiproxy` 모드는 프록시와 장애 주입을 모두 외부에서 준비해야 합니다. 위 Upbit 예시 기준으로 `127.0.0.1:8666`에서 listen하고 upstream이 `api.upbit.com:443`인 TCP 프록시를 먼저 띄워야 하고, 장애 주입/해제도 별도의 외부 컨트롤러가 수행해야 합니다. 러너는 프록시를 프로비저닝하지 않고 toxiproxy 장애 API도 호출하지 않으며, `SOAK_TOXIPROXY_ADDR`로의 다이얼/TLS 설정만 교체합니다. 러너가 자체 장애 인젝터(`runFaultInjector`)를 시작하는 모드는 `ping_error`뿐입니다. 따라서 `SOAK_FAULT_INTERVAL`/`SOAK_FAULT_DURATION`과 `fault_window_start/end` 이벤트는 `ping_error` 모드의 내부 장애 구간에만 해당하며, `toxiproxy` 모드의 장애 구간은 외부 컨트롤러가 결정합니다.
 
 주요 환경변수:
 
-- `SOAK_EXCHANGE`: `upbit` | `bithumb`
-- `SOAK_DURATION`: 예) `8h`, `2h30m`
-- `SOAK_MARKETS`: 예) `KRW-BTC,KRW-ETH`
-- `SOAK_FAULT_MODE`: `ping_error` | `toxiproxy` | `none`
-- `SOAK_FAULT_INTERVAL`: 기본 `5m`
-- `SOAK_FAULT_DURATION`: 기본 `20s`
+- `SOAK_SUMMARY_FILE`: 최종 집계 JSON을 쓸 파일 경로 (필수, 미설정 시 종료)
+- `SOAK_EXCHANGE`: `upbit` | `bithumb` (기본 `upbit`)
+- `SOAK_URL`: WebSocket URL override. 미설정 시 거래소별 기본값 사용
+  - `upbit`: `wss://api.upbit.com/websocket/v1`
+  - `bithumb`: `wss://ws-api.bithumb.com/websocket/v1`
+- `SOAK_DURATION`: 예) `8h`, `2h30m` (기본 `8h`)
+- `SOAK_MARKETS`: 예) `KRW-BTC,KRW-ETH` (기본 `KRW-BTC,KRW-ETH`)
+- `SOAK_FAULT_MODE`: `ping_error` | `toxiproxy` | `none` (기본 `ping_error`)
+- `SOAK_FAULT_INTERVAL`: 기본 `5m` (`ping_error` 모드의 내부 장애 주기)
+- `SOAK_FAULT_DURATION`: 기본 `20s` (`SOAK_FAULT_INTERVAL`보다 작아야 함, `ping_error` 모드 전용)
 - `SOAK_PING_INTERVAL_SEC`: 기본 `10`
 - `SOAK_PING_TIMEOUT_SEC`: 기본 `45`
 - `SOAK_LOG_EVERY`: 상태 로그 주기 (기본 `30s`)
 - `SOAK_PING_TEXT`: 커스텀 텍스트 ping payload (예: `PING`)
-- `SOAK_TOXIPROXY_ADDR`: toxiproxy listen 주소 (기본: 자동 `127.0.0.1:<SOAK_TOXI_LISTEN_PORT>`)
+- `SOAK_TOXIPROXY_ADDR`: toxiproxy listen 주소 (`SOAK_FAULT_MODE=toxiproxy`일 때 필수)
 - `SOAK_TLS_SERVER_NAME`: TLS SNI override (기본: `SOAK_URL` 호스트)
 - `SOAK_TLS_INSECURE_SKIP_VERIFY`: TLS 검증 우회 여부 (기본 `false`)
-- `SOAK_TOXI_LISTEN_PORT`: toxiproxy listen 포트 (기본 `8666`)
-- `SOAK_TOXI_CONTROL_PORT`: toxiproxy API 포트 (기본 `8474`)
-- `SOAK_TOXI_UPSTREAM`: upstream override (예: `api.upbit.com:443`)
 
 생성 파일:
 
-- `runner.log`: JSON lines 실행 로그
-- `fault.log`: toxiproxy 장애 주입 로그 (`SOAK_FAULT_MODE=toxiproxy`일 때)
-- `summary.json`: 최종 집계
-- `meta.env`: 실행 파라미터 스냅샷
-- `result.txt`: READY/BLOCKED + 경로
+- 표준 출력: JSON lines 실행 로그 (`soak_started`, `soak_status`, `ws_error`, `fault_window_start/end`(`ping_error` 모드 전용), `soak_finished`)
+- `SOAK_SUMMARY_FILE`: 최종 집계 JSON (상태, 종료 사유, 설정 스냅샷, 메시지/에러 카운터, 초당 메시지 수신률)
 
 ## 공통 클라이언트 설계
 
@@ -456,7 +464,31 @@ go test ./cmd/verify_upbit ./cmd/verify_bithumb -count=1
 go build -buildvcs=false ./...
 ```
 
+### 실거래소 검증 러너 (verify_upbit / verify_bithumb)
+
+`cmd/verify_upbit`, `cmd/verify_bithumb`는 실제 거래소 API를 호출하는 검증 러너입니다. `.env` 또는 환경변수에서 각 거래소의 `*_ACCESS_KEY`/`*_SECRET_KEY`를 읽습니다.
+
+⚠️ **주의**: 이 러너들은 실주문을 포함합니다. 예를 들어 `verify_upbit`는 현재가 기준 -10% 지정가 매수 주문(`NewOrder`) 후 취소하는 시나리오를 실제로 실행합니다. 실제 입금 주소 생성, 원화 입금/출금, 디지털 자산 출금처럼 되돌릴 수 없는 동작만 `skipAPI`로 제외되어 있습니다. 실행하면 실계좌에 주문이 나가므로, 키 권한과 잔고를 확인하고 신중하게 실행하세요.
+
+```bash
+go run ./cmd/verify_upbit
+go run ./cmd/verify_bithumb
+```
+
+### 인증·서명 검증 러너 (auth_check)
+
+`auth_check`는 키를 이용해 거래소 인증/서명을 실호출로 점검하는 별도 러너입니다.
+
+- `LIVE_ORDER_TEST` 미설정 또는 `YES`가 아님 (기본): 읽기 전용 검증만 실행 (`GetAccounts`/`GetDepositChance`). 한 거래소 키만 설정해도 동작하며, 실주문은 하지 않습니다.
+- `LIVE_ORDER_TEST=YES`: 업비트/빗썸 양쪽에서 각각 6000원 한도 지정가 매수 주문 후 즉시 취소합니다. 이 모드는 양쪽 거래소의 access/secret 키 쌍이 모두 필요합니다.
+
+안전장치: 업비트 `post_only`(즉시 체결 차단), 거래소당 주문 총액 6000원 hard cap, 거래소당 KRW 잔고 6100원 이상 요구, 수량/총액 정수(satoshi) 연산. 6000원 상한과 6100원 잔고 조건은 거래소별로 독립 적용되며, 양쪽 합산 주문 총액은 최대 12000원(수수료 별도)까지 나갈 수 있습니다. 취소는 부분 체결 이후에 이뤄질 수 있으므로, 체결/취소 실패 시 거래소당 최대 6000원어치 BTC가 매수될 수 있으니 LIVE 모드는 신중하게 실행하세요.
+
+```bash
+go run ./auth_check                        # 읽기 전용
+LIVE_ORDER_TEST=YES go run ./auth_check    # 실주문 포함 (양쪽 키 필수)
+```
+
 ## 추가 문서
 
-- Upbit 문서: `docs/upbit/`
-- Bithumb 문서: `docs/bithumb/`
+`docs/` 디렉터리는 gitignore 처리되어 저장소에 포함되지 않는 로컬 참고 자료입니다(거래소 API 문서 정리). 저장소를 클론할 경우 이 디렉터리는 존재하지 않습니다.
