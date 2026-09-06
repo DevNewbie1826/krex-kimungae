@@ -2,12 +2,10 @@ package ws
 
 import (
 	"errors"
-	"fmt"
 	"log"
+	"math"
+	"math/rand"
 	"time"
-
-	"github.com/lxzan/gws"
-	"github.com/panjf2000/ants/v2"
 )
 
 func (c *BaseWsClient) monitorConnection() {
@@ -108,6 +106,13 @@ func (c *BaseWsClient) clearReplayPendingIfLive(replayGen uint64) {
 	}
 }
 
+func (c *BaseWsClient) signalReconnect() {
+	select {
+	case c.reconnectSignal <- struct{}{}:
+	default:
+	}
+}
+
 func (c *BaseWsClient) waitReconnectSignal() bool {
 	select {
 	case <-c.ctx.Done():
@@ -151,160 +156,64 @@ func (c *BaseWsClient) waitReconnectSignalOrDelay(delay time.Duration) bool {
 	}
 }
 
-func (c *BaseWsClient) pingTimeoutDuration() time.Duration {
-	if c.pingTimeout > 0 {
-		return time.Duration(c.pingTimeout) * time.Second
+func (c *BaseWsClient) reconnectDelay(attempt int) time.Duration {
+	base := c.backoffBase
+	if base <= 0 {
+		base = time.Second
 	}
 
-	interval := c.pingInterval
-	if interval <= 0 {
-		interval = 30
+	factor := c.backoffFactor
+	if factor < 1 {
+		factor = 2
 	}
 
-	return time.Duration(interval*3) * time.Second
-}
-
-func (c *BaseWsClient) pingIntervalDuration() time.Duration {
-	if c.pingInterval > 0 {
-		return time.Duration(c.pingInterval) * time.Second
+	maxDelay := c.backoffMax
+	if maxDelay <= 0 {
+		maxDelay = 15 * time.Second
 	}
 
-	return 30 * time.Second
-}
-
-func (c *BaseWsClient) isHeartbeatTimedOut(now int64, timeout time.Duration) bool {
-	if timeout <= 0 {
-		return false
+	if base > maxDelay {
+		base = maxDelay
 	}
 
-	last := c.lastHeartbeat.Load()
-	if last <= 0 || now <= 0 {
-		return false
+	jitter := c.backoffJitter
+	if jitter < 0 {
+		jitter = 0
 	}
 
-	return time.Duration(now-last) > timeout
-}
+	if attempt < 0 {
+		attempt = 0
+	}
 
-func (c *BaseWsClient) ping() {
-	pingTicker := time.NewTicker(c.pingIntervalDuration())
-	defer pingTicker.Stop()
+	delayFloat := float64(base)
+	if attempt > 0 {
+		delayFloat *= math.Pow(factor, float64(attempt))
+	}
 
-	heartbeatTimeout := c.pingTimeoutDuration()
+	delay := time.Duration(delayFloat)
+	if delay > maxDelay {
+		delay = maxDelay
+	}
 
-	for {
-		select {
-		case <-pingTicker.C:
-			if !c.isConnected.Load() {
-				continue
-			}
+	random := rand.Float64
+	if c.randFloat64 != nil {
+		random = c.randFloat64
+	}
 
-			conn := c.currentConn()
-			if conn == nil {
-				continue
-			}
-
-			if c.isHeartbeatTimedOut(GetNow(), heartbeatTimeout) {
-				c.transitionDisconnected(conn)
-				continue
-			}
-
-			if c.pingFunc != nil {
-				if err := c.pingFunc(conn); err != nil {
-					c.reportError(err)
-					c.transitionDisconnected(conn)
-					continue
-				}
-			}
-			if err := c.enqueueSend(gws.OpcodePing, nil); err != nil {
-				c.reportError(err)
-				if errors.Is(err, ErrStopped) {
-					return
-				}
-				c.transitionDisconnected(conn)
-			}
-
-		case <-c.ctx.Done():
-			return
+	if jitter > 0 {
+		multiplier := 1 + ((random()*2)-1)*jitter
+		if multiplier < 0 {
+			multiplier = 0
 		}
-	}
-}
-
-func (c *BaseWsClient) runWriterLoop() {
-	for {
-		select {
-		case msg, ok := <-c.sendQueue:
-			if !ok {
-				return
-			}
-
-			conn := c.currentConn()
-			if conn == nil || !c.isConnected.Load() {
-				if msg.opcode == gws.OpcodeText || msg.opcode == gws.OpcodeBinary {
-					c.reportError(ErrClosed)
-				}
-				continue
-			}
-
-			writeMessage := c.writeMessageFunc
-			if writeMessage == nil {
-				writeMessage = func(conn *gws.Conn, opcode gws.Opcode, payload []byte) error {
-					return conn.WriteMessage(opcode, payload)
-				}
-			}
-
-			if err := writeMessage(conn, msg.opcode, msg.payload); err != nil {
-				c.reportError(err)
-				c.transitionDisconnected(conn)
-			}
-
-		case <-c.ctx.Done():
-			// Terminal shutdown: best-effort release of any payloads still
-			// queued. closeSendQueue (called from Disconnect under sendMu)
-			// performs the authoritative drain and closes the channel; the
-			// writer never closes it itself.
-			c.drainSendQueue()
-			return
-		}
-	}
-}
-
-func (c *BaseWsClient) runEventLoop() {
-	pool, err := ants.NewPoolWithFunc(c.workerNum, c.handleEvent)
-	if err != nil {
-		c.reportError(err)
-		c.runEventLoopInline()
-		return
-	}
-	defer pool.Release()
-
-	for event := range c.eventQueue {
-		if err := pool.Invoke(event); err != nil {
-			c.reportError(err)
-			event.Release()
-		}
-	}
-}
-
-func (c *BaseWsClient) runEventLoopInline() {
-	for event := range c.eventQueue {
-		c.handleEvent(event)
-	}
-}
-
-func (c *BaseWsClient) handleEvent(i any) {
-	ev, ok := i.(*WrappedEvent)
-	if !ok || ev == nil {
-		return
+		delay = time.Duration(float64(delay) * multiplier)
 	}
 
-	defer ev.Release()
-	defer func() {
-		if r := recover(); r != nil {
-			c.reportError(fmt.Errorf("ws handler panic: %v", r))
-		}
-	}()
-
-	if c.handlerFunc != nil {
-		c.handlerFunc(ev)
+	if delay > maxDelay {
+		delay = maxDelay
 	}
+	if delay < base {
+		delay = base
+	}
+
+	return delay
 }

@@ -1,0 +1,227 @@
+package ws
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/lxzan/gws"
+)
+
+func (c *BaseWsClient) requestHeader() http.Header {
+	if c.headerFunc == nil {
+		return nil
+	}
+	return c.headerFunc()
+}
+
+func (c *BaseWsClient) Connect() error {
+	return c.connectWithOptionDeadline(context.Background())
+}
+
+func (c *BaseWsClient) ConnectContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	return c.connectWithOptionDeadline(ctx)
+}
+
+func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
+	if c.ctx.Err() != nil {
+		return c.ctx.Err()
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	c.connectMu.Lock()
+	defer c.connectMu.Unlock()
+
+	if c.ctx.Err() != nil {
+		return c.ctx.Err()
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if c.isConnected.Load() {
+		return nil
+	}
+
+	// Generation of the connection this attempt will install. Any disconnect
+	// (which bumps the generation) or context cancellation while dialing
+	// invalidates the attempt so a connection is never installed after
+	// Disconnect has won.
+	gen := c.connGen.Load()
+
+	deadline, hasDeadline := contextDeadline(ctx)
+	if hasDeadline {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return context.DeadlineExceeded
+		}
+	}
+
+	c.monitorOnce.Do(func() {
+		go c.monitorConnection()
+	})
+
+	newClient := c.newClientFunc
+	if newClient == nil {
+		newClient = gws.NewClient
+	}
+
+	clientOption := &gws.ClientOption{
+		Addr:              c.publicUrl,
+		ParallelEnabled:   false,
+		ReadBufferSize:    32 * 1024,
+		WriteBufferSize:   32 * 1024,
+		CheckUtf8Enabled:  false,
+		PermessageDeflate: gws.PermessageDeflate{Enabled: c.compression},
+		RequestHeader:     c.requestHeader(),
+	}
+
+	if c.clientOptionMutator != nil {
+		c.clientOptionMutator(clientOption)
+	}
+
+	if hasDeadline {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return context.DeadlineExceeded
+		}
+		applyDeadlineBoundOption(clientOption, remaining)
+	}
+
+	conn, _, err := newClient(&eventWrapper{c: c}, clientOption)
+
+	if err != nil {
+		c.reportError(err)
+		return err
+	}
+
+	// The dial finished, but the client or call context may have been canceled
+	// (or the generation bumped by a disconnect) while it was in flight.
+	// Installing the connection then would resurrect a dead client and leave
+	// the fresh socket with no owner to close it, so close it here instead.
+	c.stateMu.Lock()
+	if c.ctx.Err() != nil || (ctx != nil && ctx.Err() != nil) || c.connGen.Load() != gen {
+		c.stateMu.Unlock()
+		c.closeConn(conn)
+		if c.ctx.Err() != nil {
+			return c.ctx.Err()
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ErrClosed
+	}
+	c.conn = conn
+	c.connGen.Add(1)
+	// Publish the connected state inside the same critical section that
+	// installs the connection: a Disconnect that wins the race (cancel +
+	// takeConn) runs under stateMu too, so once this section completes the
+	// connection is either installed and visible, or the attempt lost and the
+	// conn was closed above. Publishing outside the lock left a window where
+	// a Disconnect landing between the guard and these stores was undone by
+	// the stores, resurrecting isConnected/reconnectEnabled on a dead client.
+	c.isConnected.Store(true)
+	c.reconnectEnabled.Store(true)
+	c.stateMu.Unlock()
+
+	c.updateHeartbeat()
+
+	c.eventLoopOnce.Do(func() {
+		go c.runEventLoop()
+	})
+	c.pingOnce.Do(func() {
+		go c.ping()
+	})
+	c.writerOnce.Do(func() {
+		go c.runWriterLoop()
+	})
+
+	go conn.ReadLoop()
+
+	return nil
+}
+
+func (c *BaseWsClient) Disconnect() error {
+	c.reconnectEnabled.Store(false)
+	c.replayMu.Lock()
+	c.replayPending.Store(false)
+	c.replayMu.Unlock()
+
+	// Cancel first so OnMessage producers stop enqueueing, then release the
+	// client's clock reference exactly once and tear down the connection.
+	// Closing the event queue here is safe without joining the read loop:
+	// every production producer routes through enqueueEvent, which guards the
+	// send on eventClosed under eventMu, and the queue is closed exactly once
+	// via eventQueueCloseOnce. It must not wait on the read loop anyway — gws
+	// invokes OnClose/OnMessage/OnPing on the read-loop goroutine, so a
+	// callback calling Disconnect would deadlock joining that same goroutine.
+	c.cancel()
+	c.stopClockOnce.Do(StopGlobalClock)
+	c.transitionDisconnected(nil)
+	c.closeSendQueue()
+	c.closeEventQueue()
+
+	return nil
+}
+
+func (c *BaseWsClient) currentConn() *gws.Conn {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+
+	return c.conn
+}
+
+func (c *BaseWsClient) transitionDisconnected(closedConn *gws.Conn) {
+	// replayMu makes the generation bump (inside takeConn), the replayPending
+	// set, and the reconnect signal atomic with the monitor's replay
+	// check/clear, so a disconnect landing during replay is never overwritten
+	// by the monitor's Store(false).
+	c.replayMu.Lock()
+	conn := c.takeConn(closedConn)
+	if conn != nil && c.reconnectEnabled.Load() && c.ctx.Err() == nil {
+		c.replayPending.Store(true)
+		c.signalReconnect()
+	}
+	c.replayMu.Unlock()
+
+	c.closeConn(conn)
+}
+
+func (c *BaseWsClient) takeConn(closedConn *gws.Conn) *gws.Conn {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+
+	if closedConn != nil && c.conn != closedConn {
+		return nil
+	}
+
+	conn := c.conn
+	c.conn = nil
+	c.isConnected.Store(false)
+	c.connGen.Add(1)
+
+	return conn
+}
+
+func (c *BaseWsClient) closeConn(conn *gws.Conn) {
+	if conn == nil {
+		return
+	}
+
+	netConn := conn.NetConn()
+	if netConn == nil {
+		return
+	}
+
+	if err := conn.WriteClose(1000, nil); err != nil && !errors.Is(err, gws.ErrConnClosed) {
+		c.reportError(err)
+	}
+	_ = netConn.Close()
+}
