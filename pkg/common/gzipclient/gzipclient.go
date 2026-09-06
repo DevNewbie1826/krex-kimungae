@@ -24,7 +24,7 @@ var gzPool = sync.Pool{
 
 // gzipTransport는 gzip 응답을 처리하는 http.RoundTripper 구현체입니다.
 type gzipTransport struct {
-	// base는 실제 요청을 처리할 기본 RoundTripper입니다. (nil이면 http.DefaultTransport)
+	// base는 New에서 기본값을 결정한 non-nil RoundTripper입니다.
 	base http.RoundTripper
 }
 

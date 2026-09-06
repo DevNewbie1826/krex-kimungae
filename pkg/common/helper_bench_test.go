@@ -190,3 +190,7 @@ func legacyWriteEscapedString(b *strings.Builder, s string) {
 	}
 	b.WriteByte('"')
 }
+
+func appendKeyValue(b *strings.Builder, key, value string) {
+	appendQueryValue(b, key, value, true)
+}
