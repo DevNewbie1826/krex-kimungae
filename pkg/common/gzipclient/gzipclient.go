@@ -22,6 +22,21 @@ var gzPool = sync.Pool{
 	},
 }
 
+// inputPool reuses the external 4096-byte buffer used by both Peek and gzip.
+// Its checkout has the same readSerial-protected lifetime as the gzip reader.
+var inputPool = sync.Pool{
+	New: func() any { return bufio.NewReaderSize(nil, 4096) },
+}
+
+// resetGzipHeader supplies only the fixed header consumed by gzip.Reset. A valid
+// header makes Reset clear the inflater's source/error references too; EOF alone
+// resets only gzip's state. It is stateless and safe for concurrent closes.
+type resetGzipHeader struct{}
+
+func (resetGzipHeader) Read(p []byte) (int, error) {
+	return copy(p, "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"), io.EOF
+}
+
 // gzipTransport는 gzip 응답을 처리하는 http.RoundTripper 구현체입니다.
 type gzipTransport struct {
 	// base는 New에서 기본값을 결정한 non-nil RoundTripper입니다.
@@ -62,11 +77,9 @@ func (t *gzipTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// gzip.Reader 초기화는 첫 Read까지 지연합니다.
 	// chunked 응답이 첫 바디 바이트를 보내기 전이라도 헤더 수신 직후
 	// RoundTrip이 반환되어 호출자가 헤더를 확인하거나 응답을 바로 닫을 수 있습니다.
-	gz := gzPool.Get().(*gzip.Reader)
 	origBody := res.Body
 	res.Body = &pooledReadCloser{
 		body: origBody,
-		gz:   gz,
 	}
 
 	// 불필요한 응답 헤더를 제거합니다.
@@ -81,8 +94,9 @@ func (t *gzipTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 //   - mu는 상태 필드(closed, initialized, err, bodyClosed)를 보호합니다.
 //   - readSerial은 Read를 직렬화하여 gzip.Reader가 동시에 사용되지 않게 합니다.
 type pooledReadCloser struct {
-	body io.ReadCloser
-	gz   *gzip.Reader
+	body  io.ReadCloser
+	gz    *gzip.Reader
+	input *bufio.Reader
 
 	// mu는 상태 필드(closed, initialized, err, bodyClosed)를 보호합니다.
 	mu sync.Mutex
@@ -93,10 +107,10 @@ type pooledReadCloser struct {
 	closed bool
 	// initialized는 gz.Reset이 성공했는지 여부입니다.
 	initialized bool
-	// err은 초기화 실패 시의 sticky 에러입니다 (빈 바디는 io.EOF).
-	err error
 	// bodyClosed는 원본 응답 본문이 이미 닫혔는지 여부입니다 (이중 Close 방지).
 	bodyClosed bool
+	// err은 초기화 실패 시의 sticky 에러입니다 (빈 바디는 io.EOF).
+	err error
 }
 
 // Read는 첫 호출에서 gzip.Reader를 초기화한 뒤 압축을 해제한 데이터를 반환합니다.
@@ -140,7 +154,9 @@ func (p *pooledReadCloser) Read(buf []byte) (int, error) {
 func (p *pooledReadCloser) init() error {
 	// bufio로 감싸 실제 데이터 존재 여부를 확인합니다.
 	// (Peek은 첫 Read 시점에만 수행되므로 RoundTrip의 반환을 지연시키지 않습니다)
-	bufReader := bufio.NewReader(p.body)
+	p.input = inputPool.Get().(*bufio.Reader)
+	bufReader := p.input
+	bufReader.Reset(p.body)
 	if _, err := bufReader.Peek(1); err != nil {
 		if err == io.EOF {
 			// 실제로 빈 바디인 경우 — 정상적인 빈 응답으로 처리합니다.
@@ -152,6 +168,9 @@ func (p *pooledReadCloser) init() error {
 		return fmt.Errorf("응답 바디 확인 실패: %w", err)
 	}
 
+	if p.gz == nil {
+		p.gz = gzPool.Get().(*gzip.Reader)
+	}
 	if err := p.gz.Reset(bufReader); err != nil {
 		_ = p.closeBody()
 		return fmt.Errorf("gzip reader 초기화 실패: %w", err)
@@ -206,7 +225,29 @@ func (p *pooledReadCloser) Close() error {
 	if p.initialized {
 		_ = p.gz.Close()
 	}
-	gzPool.Put(p.gz)
+	// Detach the source before either resource can be checked out again. Reset
+	// also clears gzip header/error references while retaining inflater state.
+	if p.input != nil {
+		if p.initialized {
+			p.input.Reset(resetGzipHeader{})
+			_ = p.gz.Reset(p.input) // The fixed valid header always succeeds.
+		} else if p.gz != nil {
+			p.input.Reset(http.NoBody)
+			_ = p.gz.Reset(p.input) // No active inflater; the empty source returns EOF.
+		}
+		p.input.Reset(nil)
+	}
+	gz, input := p.gz, p.input
+	p.gz, p.input = nil, nil
+	p.mu.Lock()
+	p.body, p.err = nil, nil
+	p.mu.Unlock()
+	if gz != nil {
+		gzPool.Put(gz)
+	}
+	if input != nil {
+		inputPool.Put(input)
+	}
 	p.readSerial.Unlock()
 
 	// 본문은 위 closeBody에서 정확히 한 번 닫았습니다.
