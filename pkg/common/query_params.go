@@ -54,27 +54,30 @@ func buildQueryParams(keys []string, params map[string]any, encode bool) string 
 			continue
 		}
 
+		// Encode only when a value is emitted, and reuse it within this key visit.
+		keyEncoded := false
+
 		switch v := val.(type) {
 		case []string:
 			for _, s := range v {
-				appendQueryValue(&b, k, s, encode)
+				appendQueryValueCached(&b, &k, s, encode, &keyEncoded)
 			}
 		case []int:
 			for _, n := range v {
-				appendQueryValue(&b, k, strconv.Itoa(n), encode)
+				appendQueryValueCached(&b, &k, strconv.Itoa(n), encode, &keyEncoded)
 			}
 		case []int64:
 			for _, n := range v {
-				appendQueryValue(&b, k, strconv.FormatInt(n, 10), encode)
+				appendQueryValueCached(&b, &k, strconv.FormatInt(n, 10), encode, &keyEncoded)
 			}
 		case []float64:
 			for _, f := range v {
 				// 'f', -1 은 가장 정밀하면서도 불필요한 0을 제거한 포맷입니다.
-				appendQueryValue(&b, k, strconv.FormatFloat(f, 'f', -1, 64), encode)
+				appendQueryValueCached(&b, &k, strconv.FormatFloat(f, 'f', -1, 64), encode, &keyEncoded)
 			}
 		case []bool:
 			for _, boolVal := range v {
-				appendQueryValue(&b, k, strconv.FormatBool(boolVal), encode)
+				appendQueryValueCached(&b, &k, strconv.FormatBool(boolVal), encode, &keyEncoded)
 			}
 		case []any:
 			// 만약 데이터 소스가 map[string]any라 슬라이스 내부도 any일 경우를 대비
@@ -82,7 +85,7 @@ func buildQueryParams(keys []string, params map[string]any, encode bool) string 
 				if item == nil {
 					continue
 				}
-				appendQueryValue(&b, k, queryValueString(item), encode)
+				appendQueryValueCached(&b, &k, queryValueString(item), encode, &keyEncoded)
 			}
 
 		default:
@@ -128,6 +131,25 @@ func queryValueString(v any) string {
 	default:
 		return fmt.Sprint(tv)
 	}
+}
+
+func appendQueryValueCached(b *strings.Builder, key *string, value string, encode bool, keyEncoded *bool) {
+	if b.Len() > 0 {
+		b.WriteByte('&')
+	}
+	if encode {
+		if !*keyEncoded {
+			*key = escapeQueryKey(*key)
+			*keyEncoded = true
+		}
+		b.WriteString(*key)
+		b.WriteByte('=')
+		b.WriteString(escapeQueryValue(value))
+		return
+	}
+	b.WriteString(*key)
+	b.WriteByte('=')
+	b.WriteString(value)
 }
 
 func appendQueryValue(b *strings.Builder, key, value string, encode bool) {
