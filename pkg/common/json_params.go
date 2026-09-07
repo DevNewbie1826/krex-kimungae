@@ -159,8 +159,15 @@ const lowerHex = "0123456789abcdef"
 
 // writeEscapedJSONString은 따옴표 없이 문자열 내용만 이스케이프 처리합니다.
 func writeEscapedJSONString(b *strings.Builder, s string) {
+	start := 0
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		if c >= 0x20 && c != '"' && c != '\\' {
+			continue
+		}
+		if start < i {
+			b.WriteString(s[start:i])
+		}
 		switch c {
 		case '"':
 			b.WriteString(`\"`)
@@ -173,14 +180,14 @@ func writeEscapedJSONString(b *strings.Builder, s string) {
 		case '\t':
 			b.WriteString(`\t`)
 		default:
-			if c < 0x20 {
-				b.WriteString(`\u00`)
-				b.WriteByte(lowerHex[c>>4])
-				b.WriteByte(lowerHex[c&0x0f])
-			} else {
-				b.WriteByte(c)
-			}
+			b.WriteString(`\u00`)
+			b.WriteByte(lowerHex[c>>4])
+			b.WriteByte(lowerHex[c&0x0f])
 		}
+		start = i + 1
+	}
+	if start < len(s) {
+		b.WriteString(s[start:])
 	}
 }
 
