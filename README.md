@@ -300,6 +300,34 @@ func main() {
 - `WithHandlerFunc(func(*ws.WrappedEvent))`
 - `WithWorkerNum(n)`
 
+### 제어 콜백과 Recovery 훅 (gws v1.10.2)
+
+`WithClientOptionMutator`로 `gws.ClientOption.Recovery`를 설정하는 경우, gws v1.10.2부터 호출 계약이 달라집니다.
+
+- **Recovery를 설정하지 않은 기본 사용자는 이 항목의 영향을 받지 않습니다.** gws의 기본 `Recovery`는 빈 함수(`func(logger Logger) {}`)라 `recover()`를 호출하지 않습니다. 제어 콜백에서 발생한 panic은 이전과 동일하게 전파됩니다.
+- **Recovery를 설정한 사용자는 호출 횟수가 늘어납니다.** gws v1.8.9는 `OnPing`/`OnPong`을 직접 호출했지만, v1.10.2는 제어 콜백 디스패치를 `defer Recovery(...)`로 감쌉니다. 따라서 panic이 없는 정상 트래픽에서도 훅이 호출됩니다. 훅이 호출 자체를 집계하거나 부작용을 일으킨다면 조정이 필요합니다.
+- **Close 훅 호출은 상대가 보낸 Close 프레임에 한정되지 않습니다.** 읽기 오류(EOF, 프로토콜 오류)나 로컬 종료로 읽기 루프가 끝날 때도 같은 경로를 지납니다.
+- **훅을 지정하는 것만으로는 panic이 복구되지 않습니다.** `ClientOption.Recovery`는 임의의 함수이고, gws는 그 함수를 defer로 호출할 뿐 따로 복구 처리를 덧붙이지 않습니다. 따라서 `recover()`를 직접 호출하지 않는 훅(예: 호출 횟수만 집계하거나 로그만 남기는 훅)은 기본 빈 함수와 마찬가지로 panic을 그대로 전파시킵니다. 복구하려면 gws가 제공하는 `gws.Recovery`를 지정하거나, `recover()`를 직접 호출하는 훅을 직접 작성하세요.
+
+또한 v1.10.2는 프로토콜 검증을 강화했습니다. 제어 프레임의 모든 RSV 비트, 연속 프레임의 RSV1, 모든 프레임의 RSV2/RSV3이 거부되고, 64비트 프레임 길이의 최상위 비트를 검사합니다. v1.8.9는 RSV 비트 거부를 압축이 꺼진 연결에서만 적용했으므로, 새 제한은 압축을 협상한 연결에도 적용됩니다. RFC 6455를 따르는 서버에는 영향이 없지만, 규격을 위반하는 서버와는 연결이 끊길 수 있습니다.
+
+핸드셰이크 타임아웃 시 goroutine이 누수되던 문제도 함께 수정되었습니다.
+
+### 노출된 *gws.Conn을 직접 쓰는 경우 (gws v1.10.2)
+
+`WithPingFunc(func(*gws.Conn) error)`는 실제 연결 객체를 그대로 넘기므로, 사용자는 `Writev`·`WritevAsync`·`WriteFile` 같은 gws 메서드를 직접 호출할 수 있습니다. 이 경로에서 v1.10.2의 동작이 달라집니다.
+
+- **`Writev`와 `WritevAsync`는 더 이상 텍스트 UTF-8을 검증하지 않습니다.** v1.8.9는 `CheckUtf8Enabled`가 켜져 있으면 모든 슬라이스를 검사해 잘못된 텍스트에 `ErrTextEncoding`을 반환했지만, v1.10.2는 버퍼 목록을 받으면 검증을 건너뜁니다. 잘못된 UTF-8이 그대로 전송되어 판정이 상대 서버로 넘어가며, 반대로 슬라이스 경계에서 잘려 있던 정상 UTF-8은 더 이상 거부되지 않습니다. 검증이 필요하면 호출 측에서 직접 확인하거나 `WriteMessage`를 사용하세요. **일반 `Send`는 `WriteMessage`를 사용하므로 영향받지 않습니다.**
+- **비압축 `WriteFile`은 세그먼트를 채운 뒤 보냅니다.** v1.8.9는 `Reader.Read`가 돌려준 조각마다 프레임을 냈지만, v1.10.2는 `io.ReadFull`로 128 KiB를 채우거나 EOF에 도달할 때까지 모읍니다. 짧은 읽기를 반복하는 스트리밍 리더는 첫 출력까지 지연이 늘고 프레임 경계가 달라집니다. `WriteMaxPayloadSize`를 128 KiB보다 작게 설정했다면, 예전에는 통과하던 짧은 조각들이 하나의 과대 세그먼트가 되어 `ErrMessageTooLarge`를 반환할 수 있습니다.
+
+### 커스텀 세션 저장소를 쓰는 경우 (gws v1.10.2)
+
+기본 세션 저장소(`smap`)는 바뀜지 않았으므로 대부분의 사용자는 영향이 없습니다. `WithClientOptionMutator`로 `ClientOption.NewSession`을 지정해 `gws.ConcurrentMap`을 선택한 경우에만 해당합니다.
+
+- 생성자에서 크기 인자가 사라졌고(`NewConcurrentMap[K, V]()`), `GetSharding`과 제네릭 `Map`·`NewMap` API가 제거되었습니다.
+- 내부 구현이 샤딩 맵에서 `sync.Map`으로 바뀌어 순회·콜백 의미가 달라졌습니다.
+- `V`가 `any`인 상태에서 nil 인터페이스 값을 저장한 뒤 `Load`나 `Range`를 호출하면 타입 단언에서 panic이 발생할 수 있습니다. 예전 구현은 저장된 nil을 그대로 돌려주었습니다.
+
 ### 커스텀 Ping 함수 (WithPingFunc)
 
 거래소마다 WebSocket 연결 유지를 위한 Ping 방식이 다릅니다:
@@ -406,7 +434,7 @@ SOAK_SUMMARY_FILE=/tmp/soak_summary.json SOAK_EXCHANGE=upbit SOAK_DURATION=8h SO
 SOAK_SUMMARY_FILE=/tmp/soak_summary.json SOAK_EXCHANGE=upbit SOAK_DURATION=8h SOAK_FAULT_MODE=toxiproxy SOAK_TOXIPROXY_ADDR=127.0.0.1:8666 go run ./cmd/soak_ws
 ```
 
-`toxiproxy` 모드는 프록시와 장애 주입을 모두 외부에서 준비해야 합니다. 위 Upbit 예시 기준으로 `127.0.0.1:8666`에서 listen하고 upstream이 `api.upbit.com:443`인 TCP 프록시를 먼저 띄워야 하고, 장애 주입/해제도 별도의 외부 컨트롤러가 수행해야 합니다. 러너는 프록시를 프로비저닝하지 않고 toxiproxy 장애 API도 호출하지 않으며, `SOAK_TOXIPROXY_ADDR`로의 다이얼/TLS 설정만 교체합니다. 러너가 자체 장애 인젝터(`runFaultInjector`)를 시작하는 모드는 `ping_error`뿐입니다. 따라서 `SOAK_FAULT_INTERVAL`/`SOAK_FAULT_DURATION`과 `fault_window_start/end` 이벤트는 `ping_error` 모드의 내부 장애 구간에만 해당하며, `toxiproxy` 모드의 장애 구간은 외부 컨트롤러가 결정합니다.
+`toxiproxy` 모드는 프록시와 장애 주입을 모두 외부에서 준비해야 합니다. 위 Upbit 예시 기준으로 `127.0.0.1:8666`에서 listen하고 upstream이 `api.upbit.com:443`인 TCP 프록시를 먼저 띄워야 하고, 장애 주입/해제도 별도의 외부 컨트롤러가 수행해야 합니다. 러너는 프록시를 프로비저닝하지 않고 toxiproxy 장애 API도 호출하지 않으며, `SOAK_TOXIPROXY_ADDR`로의 다이얼/TLS 설정만 교체합니다. 러너가 자체 장애 인젝터(`runFaultInjector`)를 시작하는 모드는 `ping_error`입니다. 따라서 `SOAK_FAULT_INTERVAL`/`SOAK_FAULT_DURATION`과 `fault_window_start/end` 이벤트는 `ping_error` 모드의 내부 장애 구간에만 해당하며, `toxiproxy` 모드의 장애 구간은 외부 컨트롤러가 결정합니다.
 
 주요 환경변수:
 
