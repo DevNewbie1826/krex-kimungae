@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"context"
 	"errors"
 	"log"
 	"math"
@@ -11,6 +12,8 @@ import (
 func (c *BaseWsClient) monitorConnection() {
 	connectAttempt := 0
 	replayAttempt := 0
+	var connectedAt time.Time
+	var connectedGen uint64
 
 	for {
 		if c.ctx.Err() != nil {
@@ -23,6 +26,7 @@ func (c *BaseWsClient) monitorConnection() {
 			}
 			connectAttempt = 0
 			replayAttempt = 0
+			connectedAt = time.Time{}
 			continue
 		}
 
@@ -33,8 +37,30 @@ func (c *BaseWsClient) monitorConnection() {
 			continue
 		}
 
-		if !c.isConnected.Load() || c.currentConn() == nil {
-			if err := c.Connect(); err != nil {
+		c.stateMu.Lock()
+		connected := c.isConnected.Load() && c.conn != nil
+		currentGen := c.connGen.Load()
+		observedAt := time.Now()
+		c.stateMu.Unlock()
+
+		if !connected {
+			if !connectedAt.IsZero() {
+				// Only the next disconnect of our own installation has a
+				// known age. External replacements must recover immediately.
+				if currentGen == connectedGen+1 && observedAt.Sub(connectedAt) < c.backoffBase {
+					delay := c.reconnectDelay(connectAttempt)
+					connectAttempt++
+					if !c.waitReconnectDelay(delay) {
+						return
+					}
+				} else {
+					connectAttempt = 0
+				}
+				connectedAt = time.Time{}
+			}
+
+			gen, installedAt, err := c.connectWithOptionDeadline(context.Background())
+			if err != nil {
 				log.Println("WS monitorConnection: Connect() error:", err)
 
 				delay := c.reconnectDelay(connectAttempt)
@@ -46,7 +72,12 @@ func (c *BaseWsClient) monitorConnection() {
 				continue
 			}
 
-			connectAttempt = 0
+			connectedAt = installedAt
+			connectedGen = gen
+			if gen == 0 {
+				// Connect reused a socket installed by another caller.
+				connectAttempt = 0
+			}
 			replayAttempt = 0
 		}
 
@@ -54,7 +85,6 @@ func (c *BaseWsClient) monitorConnection() {
 			if !c.waitReconnectSignalOrDelay(c.reconnectDelay(0)) {
 				return
 			}
-			connectAttempt = 0
 			continue
 		}
 
@@ -87,7 +117,7 @@ func (c *BaseWsClient) monitorConnection() {
 			delay := c.reconnectDelay(replayAttempt)
 			replayAttempt++
 
-			if !c.waitReconnectDelay(delay) {
+			if !c.waitReconnectSignalOrDelay(delay) {
 				return
 			}
 			continue

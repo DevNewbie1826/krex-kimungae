@@ -10,6 +10,7 @@ import (
 var (
 	globalTime   atomic.Int64
 	globalCancel context.CancelFunc
+	clockDone    chan struct{}
 	clockMu      sync.Mutex
 	clockRefs    int64
 
@@ -45,8 +46,11 @@ func StartGlobalClock() {
 	ctx, cancel := context.WithCancel(context.Background())
 	globalCancel = cancel
 	globalTime.Store(monoNowNanos())
+	done := make(chan struct{})
+	clockDone = done
 
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(50 * time.Millisecond)
 		defer ticker.Stop()
 
@@ -72,6 +76,9 @@ func StopGlobalClock() {
 
 	if globalCancel != nil {
 		globalCancel()
+		// Join before releasing clockMu so a replacement cannot overlap the
+		// previous worker's final clock read or publication.
+		<-clockDone
 		globalCancel = nil
 	}
 }
