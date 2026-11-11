@@ -58,8 +58,17 @@ func (c *BaseWsClient) monitorConnection() {
 		// post-replay clear (clearReplayPendingIfLive) runs under replayMu,
 		// atomically with the disconnect's bump-and-set, so a disconnect
 		// during replay is always observed.
+		// Installation may have transferred replay to the writer since the
+		// earlier check. Do not enqueue a second replay behind fresh sends.
+		c.replayMu.Lock()
+		if !c.replayPending.Load() {
+			c.replayMu.Unlock()
+			continue
+		}
 		replayGen := c.connGen.Load()
-		if err := c.replaySubscriptions(); err != nil {
+		err := c.replaySubscriptions()
+		c.replayMu.Unlock()
+		if err != nil {
 			if errors.Is(err, ErrStopped) {
 				return
 			}
@@ -85,7 +94,8 @@ func (c *BaseWsClient) monitorConnection() {
 // clearReplayPendingIfLive clears the replayPending flag only when the replay
 // is known to have run on the live connection: the generation captured before
 // the replay must still match AND the connection must still be connected. The
-// generation alone is not enough — the monitor captures it outside replayMu,
+// generation alone is not enough — the monitor captures it after checking
+// the connection,
 // so a disconnect landing between the monitor's connected-check and that
 // capture leaves the captured generation equal to the post-disconnect one. In
 // that case the gen check alone would clear the flag, and the reconnected

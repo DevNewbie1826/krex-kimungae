@@ -36,6 +36,14 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 		return ctx.Err()
 	}
 
+	var dropped []queuedMessage
+	// Callbacks may send or disconnect; run them after connectMu is released.
+	defer func() {
+		for _, msg := range dropped {
+			c.dropQueuedMessage(msg)
+		}
+	}()
+
 	c.connectMu.Lock()
 	defer c.connectMu.Unlock()
 
@@ -106,9 +114,13 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 	// (or the generation bumped by a disconnect) while it was in flight.
 	// Installing the connection then would resurrect a dead client and leave
 	// the fresh socket with no owner to close it, so close it here instead.
+	c.replayMu.Lock()
+	c.sendMu.Lock()
 	c.stateMu.Lock()
 	if c.ctx.Err() != nil || (ctx != nil && ctx.Err() != nil) || c.connGen.Load() != gen {
 		c.stateMu.Unlock()
+		c.sendMu.Unlock()
+		c.replayMu.Unlock()
 		c.closeConn(conn)
 		if c.ctx.Err() != nil {
 			return c.ctx.Err()
@@ -117,6 +129,21 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 			return ctx.Err()
 		}
 		return ErrClosed
+	}
+
+	// Queue identity is the connection generation without changing any struct
+	// layout. The old writer can still own one frame, but only its old socket.
+	for len(c.sendQueue) > 0 {
+		select {
+		case msg := <-c.sendQueue:
+			dropped = append(dropped, msg)
+		default:
+		}
+	}
+	close(c.sendQueue)
+	c.sendQueue = make(chan queuedMessage, cap(c.sendQueue))
+	if c.replayPending.Swap(false) {
+		c.sendQueue <- queuedMessage{opcode: replaySubscriptionsOpcode}
 	}
 	c.conn = conn
 	c.connGen.Add(1)
@@ -130,6 +157,8 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 	c.isConnected.Store(true)
 	c.reconnectEnabled.Store(true)
 	c.stateMu.Unlock()
+	c.sendMu.Unlock()
+	c.replayMu.Unlock()
 
 	c.updateHeartbeat()
 
