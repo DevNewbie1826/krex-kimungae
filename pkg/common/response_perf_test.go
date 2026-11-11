@@ -303,3 +303,55 @@ func BenchmarkPerfResponseSend(b *testing.B) {
 		}
 	}
 }
+
+func perfResponsePayloadSized(target int) string {
+	row := `{"symbol":"BTC-USDT","price":"67234.12000000","size":"0.00125000"}`
+	if target <= len("[]") {
+		return "[]"
+	}
+	rows := 1
+	for {
+		payload := "[" + strings.TrimSuffix(strings.Repeat(row+",", rows), ",") + "]"
+		if len(payload) >= target || rows > target {
+			return payload
+		}
+		rows++
+	}
+}
+
+func BenchmarkPerfResponseSendSized(b *testing.B) {
+	for _, shape := range []struct {
+		name   string
+		target int
+	}{
+		{"661B", 661},
+		{"13KB", 13 * 1024},
+		{"165KB", 165 * 1024},
+	} {
+		payload := perfResponsePayloadSized(shape.target)
+		for _, tc := range []struct {
+			name  string
+			debug bool
+		}{
+			{"plain", false},
+			{"debug", true},
+		} {
+			b.Run(fmt.Sprintf("%s/%s", shape.name, tc.name), func(b *testing.B) {
+				client := perfResponseClient(payload, int64(len(payload)), tc.debug, false)
+				req, err := http.NewRequest(http.MethodGet, "https://api.test/orders", nil)
+				if err != nil {
+					b.Fatal(err)
+				}
+				b.ReportAllocs()
+				b.SetBytes(int64(len(payload)))
+				for b.Loop() {
+					var out []perfResponseResult
+					if err := client.send(req, &out); err != nil {
+						b.Fatal(err)
+					}
+					perfResponseSink = out
+				}
+			})
+		}
+	}
+}
