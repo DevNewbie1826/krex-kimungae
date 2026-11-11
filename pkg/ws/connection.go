@@ -241,14 +241,6 @@ func (c *BaseWsClient) takeConn(closedConn *gws.Conn) *gws.Conn {
 
 var closeConnTimeout = 1 * time.Second
 
-func init() {
-	closeConnTimeout = 1 * time.Second
-}
-
-func setCloseConnTimeout(d time.Duration) {
-	closeConnTimeout = d
-}
-
 func (c *BaseWsClient) closeConn(conn *gws.Conn) {
 	if conn == nil {
 		return

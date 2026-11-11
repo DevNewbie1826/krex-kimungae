@@ -2,6 +2,8 @@ package ws
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,239 +16,255 @@ import (
 	"github.com/lxzan/gws"
 )
 
-// stallConn blocks Write after stall is set, like a peer whose TCP window is closed.
-// Like a real TCP conn, a blocked Write returns on Close or when the write deadline passes.
-type stallConn struct {
+type tcpRegressionHandler struct {
+	gws.BuiltinEventHandler
+	first         atomic.Pointer[gws.Conn]
+	accepted      chan *gws.Conn
+	subscriptions chan *gws.Conn
+	closes        chan error
+	stall         bool
+	release       chan struct{}
+}
+
+func (h *tcpRegressionHandler) OnOpen(c *gws.Conn) {
+	h.first.CompareAndSwap(nil, c)
+	h.accepted <- c
+}
+
+func (h *tcpRegressionHandler) OnMessage(c *gws.Conn, m *gws.Message) {
+	subscription := bytes.Equal(m.Bytes(), []byte("SUB"))
+	_ = m.Close()
+	if subscription {
+		h.subscriptions <- c
+		if h.stall && c == h.first.Load() {
+			// The peer application stops draining TCP after its first SUB.
+			<-h.release
+		}
+	}
+}
+
+func (h *tcpRegressionHandler) OnClose(_ *gws.Conn, err error) {
+	h.closes <- err
+}
+
+type observedTCPWrite struct {
+	size     int
+	returned chan struct{}
+}
+
+type observedTCPConn struct {
 	net.Conn
-	stall  *atomic.Bool
-	mu     sync.Mutex
-	dl     time.Time
-	kick   chan struct{}
-	closed chan struct{}
-	once   sync.Once
+	writes chan observedTCPWrite
 }
 
-func newStallConn(c net.Conn, stall *atomic.Bool) *stallConn {
-	return &stallConn{Conn: c, stall: stall, kick: make(chan struct{}, 1), closed: make(chan struct{})}
-}
-
-func (c *stallConn) SetWriteDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.dl = t
-	c.mu.Unlock()
-	select {
-	case c.kick <- struct{}{}:
-	default:
+func (c *observedTCPConn) Write(p []byte) (int, error) {
+	if len(p) >= 64<<10 {
+		returned := make(chan struct{})
+		c.writes <- observedTCPWrite{size: len(p), returned: returned}
+		defer close(returned)
 	}
-	return c.Conn.SetWriteDeadline(t)
-}
-
-func (c *stallConn) SetDeadline(t time.Time) error {
-	_ = c.SetWriteDeadline(t)
-	return c.Conn.SetDeadline(t)
-}
-
-func (c *stallConn) Close() error {
-	c.once.Do(func() { close(c.closed) })
-	return c.Conn.Close()
-}
-
-func (c *stallConn) Write(p []byte) (int, error) {
-	for c.stall.Load() {
-		c.mu.Lock()
-		dl := c.dl
-		c.mu.Unlock()
-		var tc <-chan time.Time
-		if !dl.IsZero() {
-			if !time.Now().Before(dl) {
-				return 0, &net.OpError{Op: "write", Err: errTimeout{}}
-			}
-			tc = time.After(time.Until(dl))
-		}
-		select {
-		case <-c.closed:
-			return 0, net.ErrClosed
-		case <-c.kick:
-		case <-tc:
-		}
-	}
+	// Observation never replaces the kernel write with a synthetic wait.
 	return c.Conn.Write(p)
 }
 
-type errTimeout struct{}
+type tcpRegressionFixture struct {
+	client  *BaseWsClient
+	handler *tcpRegressionHandler
+	ctx     context.Context
+	mu      sync.Mutex
+	sockets []net.Conn
+	writes  chan observedTCPWrite
+}
 
-func (errTimeout) Error() string  { return "i/o timeout" }
-func (errTimeout) Timeout() bool   { return true }
-func (errTimeout) Temporary() bool { return true }
-
-type stallDialer struct{ mk func(net.Conn) net.Conn }
-
-func (d stallDialer) Dial(network, addr string) (net.Conn, error) {
-	c, err := net.Dial(network, addr)
+func (f *tcpRegressionFixture) Dial(network, addr string) (net.Conn, error) {
+	conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(f.ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}
-	return d.mk(c), nil
+	tcp, ok := conn.(*net.TCPConn)
+	if !ok {
+		_ = conn.Close()
+		return nil, errors.New("loopback dial did not return TCP")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.ctx.Err(); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	f.sockets = append(f.sockets, conn)
+	if len(f.sockets) == 1 {
+		if err := tcp.SetWriteBuffer(4096); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return &observedTCPConn{Conn: conn, writes: f.writes}, nil
+	}
+	return conn, nil
 }
 
-type stallSrvHandler struct {
-	gws.BuiltinEventHandler
-	mu   sync.Mutex
-	got  []string
-	conn atomic.Int32
+func newTCPRegressionFixture(t *testing.T, stall bool, options ...Option) *tcpRegressionFixture {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	h := &tcpRegressionHandler{
+		accepted:      make(chan *gws.Conn, 64),
+		subscriptions: make(chan *gws.Conn, 64),
+		closes:        make(chan error, 64),
+		stall:         stall,
+		release:       make(chan struct{}),
+	}
+	f := &tcpRegressionFixture{handler: h, ctx: ctx, writes: make(chan observedTCPWrite, 200)}
+	up := gws.NewUpgrader(h, &gws.ServerOption{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := up.Upgrade(w, r)
+		if err != nil {
+			return
+		}
+		go conn.ReadLoop()
+	}))
+	f.client = NewBaseWsClient("ws"+strings.TrimPrefix(srv.URL, "http"),
+		append([]Option{
+			WithPingInterval(3600), WithPingTimeout(7200),
+			WithErrorFunc(func(error) {}),
+			WithClientOptionMutator(func(o *gws.ClientOption) {
+				o.NewDialer = func() (gws.Dialer, error) { return f, nil }
+			}),
+		}, options...)...)
+	oldTimeout := closeConnTimeout
+	closeConnTimeout = 100 * time.Millisecond
+	t.Cleanup(func() {
+		// Release real sockets before joining shutdown, including on master.
+		cancel()
+		f.mu.Lock()
+		for _, conn := range f.sockets {
+			_ = conn.Close()
+		}
+		f.mu.Unlock()
+		close(h.release)
+		f.disconnect(t)
+		srv.Close()
+		closeConnTimeout = oldTimeout
+	})
+	if err := f.client.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Subscribe([]byte("SUB")); err != nil {
+		t.Fatal(err)
+	}
+	first := awaitTCPEvent(t, h.accepted, "initial server connection")
+	if got := awaitTCPEvent(t, h.subscriptions, "initial subscription"); got != first {
+		t.Fatal("initial subscription arrived on a different connection")
+	}
+	return f
 }
 
-func (h *stallSrvHandler) OnOpen(c *gws.Conn) { h.conn.Add(1) }
-
-func (h *stallSrvHandler) OnMessage(c *gws.Conn, m *gws.Message) {
-	h.mu.Lock()
-	h.got = append(h.got, string(m.Bytes()))
-	h.mu.Unlock()
-	m.Close()
+func awaitTCPEvent[T any](t *testing.T, event <-chan T, description string) T {
+	t.Helper()
+	select {
+	case value := <-event:
+		return value
+	case <-time.After(8 * time.Second):
+		t.Fatalf("deadline exceeded waiting for %s", description)
+		var zero T
+		return zero
+	}
 }
 
-func (h *stallSrvHandler) count(s string) int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	n := 0
-	for _, g := range h.got {
-		if g == s {
-			n++
+func (f *tcpRegressionFixture) disconnect(t *testing.T) bool {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- f.client.Disconnect() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Disconnect: %v", err)
+			return false
+		}
+		return true
+	case <-time.After(3 * time.Second):
+		t.Error("Disconnect deadline exceeded after 3s")
+		return false
+	}
+}
+
+func (f *tcpRegressionFixture) stallWriter(t *testing.T) {
+	t.Helper()
+	// 12.5 MiB exceeds the loopback receive window and the 4 KiB send buffer.
+	payload := bytes.Repeat([]byte("x"), 64<<10)
+	for range 200 {
+		if err := f.client.Send(payload); err != nil {
+			t.Fatalf("fill TCP send buffer: %v", err)
 		}
 	}
-	return n
-}
-
-func waitFor(t *testing.T, d time.Duration, f func() bool, fatal string) bool {
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		if f() {
-			return true
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case write := <-f.writes:
+			parked := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-write.returned:
+				parked.Stop()
+			case <-parked.C:
+				select {
+				case <-write.returned:
+					continue
+				default:
+				}
+				t.Logf("real TCP data write entered: %d bytes; not returned for 100ms", write.size)
+				return
+			case <-deadline.C:
+				parked.Stop()
+				t.Fatal("TCP writer stall precondition deadline exceeded")
+			}
+		case <-deadline.C:
+			t.Fatal("no parked TCP data writer observed within 5s")
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	if fatal != "" {
-		t.Fatalf("timeout waiting for %s", fatal)
-	}
-	return false
 }
 
 func TestWriteStallForceCloseWatchdog(t *testing.T) {
-	h := &stallSrvHandler{}
-	up := gws.NewUpgrader(h, &gws.ServerOption{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := up.Upgrade(w, r)
-		if err != nil {
-			return
-		}
-		go c.ReadLoop()
-	}))
-	defer srv.Close()
+	f := newTCPRegressionFixture(t, true, WithPingInterval(1), WithPingTimeout(2))
+	f.stallWriter(t)
 
-	var dials atomic.Int32
-	firstStall := &atomic.Bool{}
-	cli := NewBaseWsClient("ws"+strings.TrimPrefix(srv.URL, "http"),
-		WithPingInterval(1), WithPingTimeout(2),
-		WithErrorFunc(func(error) {}),
-		WithClientOptionMutator(func(o *gws.ClientOption) {
-			o.NewDialer = func() (gws.Dialer, error) {
-				n := dials.Add(1)
-				return stallDialer{mk: func(c net.Conn) net.Conn {
-					if n == 1 {
-						return newStallConn(c, firstStall)
-					}
-					return newStallConn(c, &atomic.Bool{})
-				}}, nil
+	replayed := awaitTCPEvent(t, f.handler.subscriptions, "remembered subscription on new server connection")
+	if replayed == f.handler.first.Load() {
+		t.Fatal("remembered subscription was received on the stalled server connection")
+	}
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case accepted := <-f.handler.accepted:
+			if accepted == replayed {
+				t.Log("new server connection accepted and remembered SUB received")
+				f.disconnect(t)
+				return
 			}
-		}))
-	defer cli.Disconnect()
-
-	if err := cli.Connect(); err != nil {
-		t.Fatal(err)
-	}
-	if err := cli.Subscribe([]byte("SUB")); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, 3*time.Second, func() bool { return h.count("SUB") == 1 }, "initial subscribe")
-
-	// Peer stops accepting bytes on conn #1
-	firstStall.Store(true)
-	// Writer goroutine now blocks inside gws doWrite holding c.mu
-	_ = cli.Send(bytes.Repeat([]byte("x"), 64<<10))
-
-	// Force a disconnect - this should trigger the watchdog to force-close the socket
-	start := time.Now()
-	if err := cli.Disconnect(); err != nil {
-		t.Logf("Disconnect() error = %v", err)
-	}
-	dur := time.Since(start)
-
-	if dur > 5*time.Second {
-		t.Fatalf("Disconnect took %v, expected < 5s with watchdog force-close", dur)
+		case <-deadline.C:
+			t.Fatal("subscription recipient was not observed as a new accepted server connection")
+		}
 	}
 }
 
+func TestDisconnectDuringWriteStall(t *testing.T) {
+	f := newTCPRegressionFixture(t, true)
+	f.stallWriter(t)
+	f.disconnect(t)
+}
+
 func TestNormalCloseStillSends1000(t *testing.T) {
-	h := &gws.BuiltinEventHandler{}
-	up := gws.NewUpgrader(h, &gws.ServerOption{})
-	var serverCloseCode int32 = -1
-	var serverCloseMu sync.Mutex
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := up.Upgrade(w, r)
-		if err != nil {
-			return
-		}
-		defer func() {
-			// ReadLoop returns when connection closes
-		}()
-		go func() {
-			for {
-				msg, err := c.ReadMessage()
-				if err != nil {
-					var ce *gws.CloseError
-					if e, ok := err.(*gws.CloseError); ok {
-						ce = e
-					}
-					if ce != nil {
-						serverCloseMu.Lock()
-						serverCloseCode = int32(ce.Code)
-						serverCloseMu.Unlock()
-					}
-					return
-				}
-				msg.Close()
-			}
-		}()
-	}))
-	defer srv.Close()
-
-	cli := NewBaseWsClient("ws"+strings.TrimPrefix(srv.URL, "http"),
-		WithPingInterval(3600), WithPingTimeout(7200),
-		WithErrorFunc(func(error) {}))
-	defer cli.Disconnect()
-
-	if err := cli.Connect(); err != nil {
-		t.Fatal(err)
+	f := newTCPRegressionFixture(t, false)
+	if !f.disconnect(t) {
+		return
 	}
-	// Give connection time to establish
-	time.Sleep(100 * time.Millisecond)
-
-	start := time.Now()
-	if err := cli.Disconnect(); err != nil {
-		t.Fatal(err)
+	err := awaitTCPEvent(t, f.handler.closes, "server OnClose")
+	var closeFrame *gws.CloseError
+	if !errors.As(err, &closeFrame) {
+		t.Fatalf("server OnClose received %v, want close frame code 1000", err)
 	}
-	dur := time.Since(start)
-
-	if dur > 3*time.Second {
-		t.Errorf("Disconnect took %v, expected < 3s for normal close", dur)
+	if closeFrame.Code != 1000 {
+		t.Fatalf("server close code = %d, want 1000", closeFrame.Code)
 	}
-
-	// Wait a bit for server to observe close
-	time.Sleep(100 * time.Millisecond)
-	serverCloseMu.Lock()
-	code := serverCloseCode
-	serverCloseMu.Unlock()
-	if code != 1000 && code != -1 {
-		t.Errorf("server saw close code %d, want 1000", code)
-	}
+	t.Log("server OnClose received close frame code 1000")
 }
