@@ -11,6 +11,7 @@ import (
 func (c *BaseWsClient) monitorConnection() {
 	connectAttempt := 0
 	replayAttempt := 0
+	var connectedAt time.Time
 
 	for {
 		if c.ctx.Err() != nil {
@@ -23,6 +24,7 @@ func (c *BaseWsClient) monitorConnection() {
 			}
 			connectAttempt = 0
 			replayAttempt = 0
+			connectedAt = time.Time{}
 			continue
 		}
 
@@ -34,6 +36,19 @@ func (c *BaseWsClient) monitorConnection() {
 		}
 
 		if !c.isConnected.Load() || c.currentConn() == nil {
+			if !connectedAt.IsZero() {
+				if time.Since(connectedAt) < c.backoffBase {
+					delay := c.reconnectDelay(connectAttempt)
+					connectAttempt++
+					if !c.waitReconnectDelay(delay) {
+						return
+					}
+				} else {
+					connectAttempt = 0
+				}
+				connectedAt = time.Time{}
+			}
+
 			if err := c.Connect(); err != nil {
 				log.Println("WS monitorConnection: Connect() error:", err)
 
@@ -46,15 +61,16 @@ func (c *BaseWsClient) monitorConnection() {
 				continue
 			}
 
-			connectAttempt = 0
+			connectedAt = time.Now()
 			replayAttempt = 0
+		} else if connectedAt.IsZero() {
+			connectedAt = time.Now()
 		}
 
 		if !c.replayPending.Load() {
 			if !c.waitReconnectSignalOrDelay(c.reconnectDelay(0)) {
 				return
 			}
-			connectAttempt = 0
 			continue
 		}
 
