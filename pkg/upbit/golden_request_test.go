@@ -55,13 +55,17 @@ const fixedRawHash2 = "b62cbd218db6714915cdc77878fc844e3793d6a51b6175da53be92fd9
 // fixedBodyRequest is the expected JSON body for TestGolden_BodyRequest_QueryHashAndBytes.
 const fixedBodyRequest = `{"market":"KRW-BTC","price":"50000.0","side":"bid"}`
 
-func parseJWT(authHeader string) *jwt.Token {
+func parseJWT(t *testing.T, authHeader string) *jwt.Token {
+	t.Helper()
 	if !strings.HasPrefix(authHeader, "Bearer ") {
-		panic("expected Bearer prefix in Authorization header, got " + authHeader)
+		t.Fatalf("Authorization header without Bearer prefix: %q", authHeader)
 	}
-	token, _ := jwt.Parse(strings.TrimPrefix(authHeader, "Bearer "), func(token *jwt.Token) (any, error) {
+	token, err := jwt.Parse(strings.TrimPrefix(authHeader, "Bearer "), func(token *jwt.Token) (any, error) {
 		return []byte("test-secret-key"), nil
 	}, jwt.WithValidMethods([]string{"HS256"}))
+	if err != nil {
+		t.Fatalf("JWT verification failed: %v", err)
+	}
 	return token
 }
 
@@ -91,7 +95,7 @@ func TestGolden_QueryHash_UsesRawNonEncodedQuery(t *testing.T) {
 		t.Fatal("expected Authorization header")
 	}
 
-	token := parseJWT(authHeader)
+	token := parseJWT(t, authHeader)
 	claims, ok := token.Claims.(jwt.MapClaims)
 	if !ok {
 		t.Fatalf("unexpected claims type: %T", token.Claims)
@@ -139,7 +143,7 @@ func TestGolden_JWT_Structure_WithParams(t *testing.T) {
 		t.Fatal("expected Authorization header")
 	}
 
-	token := parseJWT(authHeader)
+	token := parseJWT(t, authHeader)
 	claims, ok := token.Claims.(jwt.MapClaims)
 	if !ok {
 		t.Fatalf("unexpected claims type: %T", token.Claims)
@@ -188,7 +192,7 @@ func TestGolden_JWT_NoQueryHash_WhenEmptyParams(t *testing.T) {
 		t.Fatal("expected Authorization header")
 	}
 
-	token := parseJWT(authHeader)
+	token := parseJWT(t, authHeader)
 	claims, ok := token.Claims.(jwt.MapClaims)
 	if !ok {
 		t.Fatalf("unexpected claims type: %T", token.Claims)
@@ -255,7 +259,7 @@ func TestGolden_BodyRequest_QueryHashAndBytes(t *testing.T) {
 		t.Fatal("expected Authorization header")
 	}
 
-	token := parseJWT(authHeader)
+	token := parseJWT(t, authHeader)
 	claims, ok := token.Claims.(jwt.MapClaims)
 	if !ok {
 		t.Fatalf("unexpected claims type: %T", token.Claims)
