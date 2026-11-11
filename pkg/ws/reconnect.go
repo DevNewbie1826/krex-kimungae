@@ -117,9 +117,22 @@ func (c *BaseWsClient) monitorConnection() {
 			delay := c.reconnectDelay(replayAttempt)
 			replayAttempt++
 
-			if !c.waitReconnectSignalOrDelay(delay) {
-				return
+			timer := time.NewTimer(delay)
+		replayWait:
+			for {
+				select {
+				case <-c.ctx.Done():
+					timer.Stop()
+					return
+				case <-c.reconnectSignal:
+					if c.connGen.Load() != replayGen || !c.isConnected.Load() {
+						break replayWait
+					}
+				case <-timer.C:
+					break replayWait
+				}
 			}
+			timer.Stop()
 			continue
 		}
 

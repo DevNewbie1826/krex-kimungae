@@ -359,3 +359,128 @@ func TestReviewLongLivedExternalReconnectKeepsImmediateRecovery(t *testing.T) {
 		t.Fatal("long-lived manual connection acquired an added flap delay")
 	}
 }
+
+func TestReviewHealthyReplayRetainsBackoffWithQueuedDisconnectSignal(t *testing.T) {
+	const base = 200 * time.Millisecond
+	var requests atomic.Int64
+	accepted := make(chan *gws.Conn, 2)
+	backoffStarted := make(chan struct{}, 1)
+	replayErrors := make(chan time.Time, 8)
+	upgrader := gws.NewUpgrader(&gws.BuiltinEventHandler{}, nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) <= 3 {
+			http.Error(w, "retry", http.StatusServiceUnavailable)
+			return
+		}
+		socket, err := upgrader.Upgrade(w, r)
+		if err != nil {
+			t.Errorf("upgrade: %v", err)
+			return
+		}
+		defer func() {
+			if err := socket.NetConn().Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+				t.Errorf("close: %v", err)
+			}
+		}()
+		accepted <- socket
+		socket.ReadLoop()
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewBaseWsClient("ws"+strings.TrimPrefix(server.URL, "http"),
+		WithPingInterval(3600), WithPingTimeout(7200),
+		WithErrorFunc(func(err error) {
+			if errors.Is(err, ErrSendQueueFull) {
+				select {
+				case replayErrors <- time.Now():
+				default:
+				}
+			}
+		}),
+		func(c *BaseWsClient) {
+			c.backoffBase = base
+			c.backoffFactor = 4
+			c.backoffMax = time.Second
+			c.backoffJitter = 0.1
+			c.randFloat64 = func() float64 {
+				if requests.Load() == 3 && !c.isConnected.Load() {
+					select {
+					case backoffStarted <- struct{}{}:
+					default:
+					}
+				}
+				return 0.5
+			}
+			c.sendQueue = make(chan queuedMessage, 1)
+			c.rememberSubscription([]byte("one"))
+			c.rememberSubscription([]byte("two"))
+			c.rememberSubscription([]byte("three"))
+			c.writeMessageFunc = func(*gws.Conn, gws.Opcode, []byte) error {
+				<-c.ctx.Done()
+				return ErrStopped
+			}
+		})
+	t.Cleanup(func() {
+		if err := client.Disconnect(); err != nil {
+			t.Errorf("Disconnect: %v", err)
+		}
+	})
+	if err := client.Connect(); err == nil {
+		t.Fatal("initial HTTP 503 must fail")
+	}
+	select {
+	case <-backoffStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("monitor did not enter the 800ms failed-dial wait")
+	}
+
+	if err := client.Connect(); err != nil {
+		t.Fatalf("first external Connect: %v", err)
+	}
+	select {
+	case socket := <-accepted:
+		if err := socket.NetConn().Close(); err != nil {
+			t.Fatalf("drop first external connection: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first external connection was not accepted")
+	}
+	// Observe the actual disconnect signal, then leave it queued as production does.
+	select {
+	case <-client.reconnectSignal:
+		client.signalReconnect()
+	case <-time.After(5 * time.Second):
+		t.Fatal("first external disconnect was not signaled")
+	}
+	if err := client.Connect(); err != nil {
+		t.Fatalf("healthy external Connect: %v", err)
+	}
+	select {
+	case <-accepted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("healthy external connection was not accepted")
+	}
+	healthyAt := time.Now()
+
+	var first time.Time
+	for i := range 2 {
+		select {
+		case now := <-replayErrors:
+			if i == 0 {
+				first = now
+				if lifetime := first.Sub(healthyAt); lifetime < base {
+					t.Fatalf("fixture was not long lived before replay: %v", lifetime)
+				}
+			} else {
+				gap := now.Sub(first)
+				t.Logf("healthy age at replay=%v, replay retry gap=%v, required gap=%v",
+					first.Sub(healthyAt), gap, base)
+				if gap < base {
+					t.Fatalf("a queued old disconnect bypassed healthy replay backoff: %v < %v", gap, base)
+				}
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("missing replay error %d", i+1)
+		}
+	}
+}
