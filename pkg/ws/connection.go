@@ -17,7 +17,8 @@ func (c *BaseWsClient) requestHeader() http.Header {
 }
 
 func (c *BaseWsClient) Connect() error {
-	return c.connectWithOptionDeadline(context.Background())
+	_, _, err := c.connectWithOptionDeadline(context.Background())
+	return err
 }
 
 func (c *BaseWsClient) ConnectContext(ctx context.Context) error {
@@ -25,15 +26,17 @@ func (c *BaseWsClient) ConnectContext(ctx context.Context) error {
 		ctx = context.Background()
 	}
 
-	return c.connectWithOptionDeadline(ctx)
+	_, _, err := c.connectWithOptionDeadline(ctx)
+	return err
 }
 
-func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
+// A zero generation means this call reused an existing connection.
+func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) (uint64, time.Time, error) {
 	if c.ctx.Err() != nil {
-		return c.ctx.Err()
+		return 0, time.Time{}, c.ctx.Err()
 	}
 	if ctx != nil && ctx.Err() != nil {
-		return ctx.Err()
+		return 0, time.Time{}, ctx.Err()
 	}
 
 	var dropped []queuedMessage
@@ -48,14 +51,14 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 	defer c.connectMu.Unlock()
 
 	if c.ctx.Err() != nil {
-		return c.ctx.Err()
+		return 0, time.Time{}, c.ctx.Err()
 	}
 	if ctx != nil && ctx.Err() != nil {
-		return ctx.Err()
+		return 0, time.Time{}, ctx.Err()
 	}
 
 	if c.isConnected.Load() {
-		return nil
+		return 0, time.Time{}, nil
 	}
 
 	// Generation of the connection this attempt will install. Any disconnect
@@ -68,7 +71,7 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 	if hasDeadline {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return context.DeadlineExceeded
+			return 0, time.Time{}, context.DeadlineExceeded
 		}
 	}
 
@@ -98,7 +101,7 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 	if hasDeadline {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return context.DeadlineExceeded
+			return 0, time.Time{}, context.DeadlineExceeded
 		}
 		applyDeadlineBoundOption(clientOption, remaining)
 	}
@@ -107,7 +110,7 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 
 	if err != nil {
 		c.reportError(err)
-		return err
+		return 0, time.Time{}, err
 	}
 
 	// The dial finished, but the client or call context may have been canceled
@@ -123,12 +126,12 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 		c.replayMu.Unlock()
 		c.closeConn(conn)
 		if c.ctx.Err() != nil {
-			return c.ctx.Err()
+			return 0, time.Time{}, c.ctx.Err()
 		}
 		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
+			return 0, time.Time{}, ctx.Err()
 		}
-		return ErrClosed
+		return 0, time.Time{}, ErrClosed
 	}
 
 	// Queue identity is the connection generation without changing any struct
@@ -146,7 +149,8 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 		c.sendQueue <- queuedMessage{opcode: replaySubscriptionsOpcode}
 	}
 	c.conn = conn
-	c.connGen.Add(1)
+	installedGen := c.connGen.Add(1)
+	installedAt := time.Now()
 	// Publish the connected state inside the same critical section that
 	// installs the connection: a Disconnect that wins the race (cancel +
 	// takeConn) runs under stateMu too, so once this section completes the
@@ -174,7 +178,7 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 
 	go conn.ReadLoop()
 
-	return nil
+	return installedGen, installedAt, nil
 }
 
 func (c *BaseWsClient) Disconnect() error {
