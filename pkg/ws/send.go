@@ -9,6 +9,9 @@ type queuedMessage struct {
 	payload []byte
 }
 
+// Outside the RFC opcode range; consumed by the writer, never sent on the wire.
+const replaySubscriptionsOpcode gws.Opcode = 0xff
+
 func (c *BaseWsClient) Send(payload []byte) error {
 	return c.enqueueSend(gws.OpcodeText, payload)
 }
@@ -17,7 +20,11 @@ func (c *BaseWsClient) enqueueSend(opcode gws.Opcode, payload []byte) error {
 	if c.ctx.Err() != nil {
 		return ErrStopped
 	}
-	if !c.isConnected.Load() || c.currentConn() == nil {
+	c.stateMu.Lock()
+	gen := c.connGen.Load()
+	connected := c.isConnected.Load() && c.conn != nil
+	c.stateMu.Unlock()
+	if !connected {
 		return ErrClosed
 	}
 
@@ -35,6 +42,10 @@ func (c *BaseWsClient) enqueueSend(opcode gws.Opcode, payload []byte) error {
 
 	if c.sendClosed {
 		return ErrStopped
+	}
+	// A producer paused while copying must not join a replacement connection.
+	if c.connGen.Load() != gen || !c.isConnected.Load() {
+		return ErrClosed
 	}
 
 	select {
@@ -80,6 +91,9 @@ func (c *BaseWsClient) closeSendQueue() {
 // the ok guard the default branch would never fire and the loop would spin on
 // the zero value forever.
 func (c *BaseWsClient) drainSendQueue() {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+
 	for {
 		select {
 		case _, ok := <-c.sendQueue:
@@ -94,30 +108,32 @@ func (c *BaseWsClient) drainSendQueue() {
 
 func (c *BaseWsClient) runWriterLoop() {
 	for {
-		select {
-		case msg, ok := <-c.sendQueue:
-			if !ok {
-				return
-			}
+		// Bind the receive to its connection before waiting. Replacing the
+		// queue closes this channel and wakes an idle writer to take a snapshot.
+		c.stateMu.Lock()
+		queue, conn := c.sendQueue, c.conn
+		c.stateMu.Unlock()
 
-			conn := c.currentConn()
-			if conn == nil || !c.isConnected.Load() {
-				if msg.opcode == gws.OpcodeText || msg.opcode == gws.OpcodeBinary {
-					c.reportError(ErrClosed)
+		select {
+		case msg, ok := <-queue:
+			if !ok {
+				if c.ctx.Err() != nil {
+					return
 				}
 				continue
 			}
 
-			writeMessage := c.writeMessageFunc
-			if writeMessage == nil {
-				writeMessage = func(conn *gws.Conn, opcode gws.Opcode, payload []byte) error {
-					return conn.WriteMessage(opcode, payload)
+			switch msg.opcode {
+			case replaySubscriptionsOpcode:
+				// Replay is one queue operation, so every subscription precedes
+				// ordinary sends even when the snapshot exceeds queue capacity.
+				for _, payload := range c.snapshotSubscriptions() {
+					if !c.writeQueuedMessage(conn, queuedMessage{opcode: gws.OpcodeText, payload: payload}) {
+						break
+					}
 				}
-			}
-
-			if err := writeMessage(conn, msg.opcode, msg.payload); err != nil {
-				c.reportError(err)
-				c.transitionDisconnected(conn)
+			default:
+				c.writeQueuedMessage(conn, msg)
 			}
 
 		case <-c.ctx.Done():
@@ -129,4 +145,30 @@ func (c *BaseWsClient) runWriterLoop() {
 			return
 		}
 	}
+}
+
+func (c *BaseWsClient) dropQueuedMessage(msg queuedMessage) {
+	if msg.opcode == gws.OpcodeText || msg.opcode == gws.OpcodeBinary {
+		c.reportError(ErrClosed)
+	}
+}
+
+func (c *BaseWsClient) writeQueuedMessage(conn *gws.Conn, msg queuedMessage) bool {
+	if conn == nil || c.currentConn() != conn || !c.isConnected.Load() {
+		c.dropQueuedMessage(msg)
+		return false
+	}
+
+	writeMessage := c.writeMessageFunc
+	if writeMessage == nil {
+		writeMessage = func(conn *gws.Conn, opcode gws.Opcode, payload []byte) error {
+			return conn.WriteMessage(opcode, payload)
+		}
+	}
+	if err := writeMessage(conn, msg.opcode, msg.payload); err != nil {
+		c.reportError(err)
+		c.transitionDisconnected(conn)
+		return false
+	}
+	return true
 }
