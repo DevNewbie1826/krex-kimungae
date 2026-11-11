@@ -116,6 +116,10 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 		defer putResponseBuf(pooledBuf)
 	}
 
+	if err := json.Unmarshal(body, result); err == nil {
+		return nil
+	}
+
 	if err := json.NewDecoder(bytes.NewReader(body)).Decode(result); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil
