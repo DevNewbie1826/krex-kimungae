@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/klauspost/compress/gzip"
 )
@@ -41,6 +42,14 @@ func (resetGzipHeader) Read(p []byte) (int, error) {
 type gzipTransport struct {
 	// base는 New에서 기본값을 결정한 non-nil RoundTripper입니다.
 	base http.RoundTripper
+}
+
+// CloseIdleConnections는 base RoundTripper가 CloseIdleConnections 메서드를 구현하고 있다면
+// 이를 전달하여 idle 연결을 정리합니다.
+func (t *gzipTransport) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 // RoundTrip은 요청에 gzip 헤더를 추가하고 응답의 압축을 해제합니다.
@@ -254,6 +263,11 @@ func (p *pooledReadCloser) Close() error {
 	return nil
 }
 
+var (
+	defaultHTTP2SendPingTimeout = 30 * time.Second
+	defaultHTTP2PingTimeout     = 15 * time.Second
+)
+
 // D-11: gzipclient.New RoundTrip mutates request headers and leaves ContentLength at compressed length.
 // New는 gzip 압축을 자동 처리하는 http.Client를 반환합니다.
 // baseClient를 지정하여 설정을 상속할 수 있습니다.
@@ -275,6 +289,15 @@ func New(baseClient *http.Client) *http.Client {
 		clonedTr.DisableCompression = true
 		if clonedTr.MaxIdleConnsPerHost < 100 {
 			clonedTr.MaxIdleConnsPerHost = 100
+		}
+		if clonedTr.HTTP2 == nil {
+			clonedTr.HTTP2 = &http.HTTP2Config{}
+		}
+		if clonedTr.HTTP2.SendPingTimeout == 0 {
+			clonedTr.HTTP2.SendPingTimeout = defaultHTTP2SendPingTimeout
+		}
+		if clonedTr.HTTP2.PingTimeout == 0 {
+			clonedTr.HTTP2.PingTimeout = defaultHTTP2PingTimeout
 		}
 		rt = clonedTr
 	}

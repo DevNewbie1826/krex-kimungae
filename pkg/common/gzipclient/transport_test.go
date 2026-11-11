@@ -85,3 +85,37 @@ func TestNew_NilAndCustomTransport(t *testing.T) {
 		t.Fatal("custom RoundTripper must be retained")
 	}
 }
+func TestHTTP2HealthCheckTimeoutsPreserveCallerValues(t *testing.T) {
+	send := 7 * time.Second
+	ping := 3 * time.Second
+	tr := &http.Transport{
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout: send,
+			PingTimeout:     ping,
+		},
+	}
+	client := New(&http.Client{Transport: tr})
+	gt, ok := client.Transport.(*gzipTransport)
+	if !ok {
+		t.Fatalf("transport type: %T", client.Transport)
+	}
+	cloned, ok := gt.base.(*http.Transport)
+	if !ok {
+		t.Fatalf("base transport type: %T", gt.base)
+	}
+	if cloned == tr {
+		t.Fatal("transport was not cloned")
+	}
+	if tr.HTTP2 == nil || tr.HTTP2.SendPingTimeout != send || tr.HTTP2.PingTimeout != ping {
+		t.Fatal("original transport HTTP/2 config was mutated")
+	}
+	if cloned.HTTP2 == nil {
+		t.Fatal("cloned HTTP/2 config missing")
+	}
+	if cloned.HTTP2.SendPingTimeout != send {
+		t.Fatalf("SendPingTimeout=%v want=%v", cloned.HTTP2.SendPingTimeout, send)
+	}
+	if cloned.HTTP2.PingTimeout != ping {
+		t.Fatalf("PingTimeout=%v want=%v", cloned.HTTP2.PingTimeout, ping)
+	}
+}
