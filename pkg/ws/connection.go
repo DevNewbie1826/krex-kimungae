@@ -127,11 +127,11 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) error {
 	// conn was closed above. Publishing outside the lock left a window where
 	// a Disconnect landing between the guard and these stores was undone by
 	// the stores, resurrecting isConnected/reconnectEnabled on a dead client.
+	// A fresh connection must never expose the previous heartbeat to ping.
+	c.updateHeartbeat()
 	c.isConnected.Store(true)
 	c.reconnectEnabled.Store(true)
 	c.stateMu.Unlock()
-
-	c.updateHeartbeat()
 
 	c.eventLoopOnce.Do(func() {
 		go c.runEventLoop()

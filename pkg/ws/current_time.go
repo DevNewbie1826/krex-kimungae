@@ -65,7 +65,7 @@ func StopGlobalClock() {
 	clockMu.Lock()
 	defer clockMu.Unlock()
 
-	clockRefs--
+	clockRefs = max(0, clockRefs-1)
 	if clockRefs > 0 {
 		return
 	}
