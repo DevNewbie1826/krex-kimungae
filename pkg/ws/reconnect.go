@@ -26,6 +26,13 @@ func (c *BaseWsClient) monitorConnection() {
 			continue
 		}
 
+		// A custom ping can block on the writer lock and stall its own timeout check.
+		if conn := c.currentConn(); conn != nil && c.isConnected.Load() &&
+			c.isHeartbeatTimedOut(GetNow(), c.pingTimeoutDuration()+c.pingIntervalDuration()) {
+			c.transitionDisconnected(conn)
+			continue
+		}
+
 		if !c.isConnected.Load() || c.currentConn() == nil {
 			if err := c.Connect(); err != nil {
 				log.Println("WS monitorConnection: Connect() error:", err)
