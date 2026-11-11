@@ -6,9 +6,24 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 
 	"github.com/goccy/go-json"
 )
+
+const maxPooledResponseBodySize = 1 << 20 // 1 MiB
+
+var responseBufPool = sync.Pool{
+	New: func() any { return new(bytes.Buffer) },
+}
+
+func putResponseBuf(buf *bytes.Buffer) {
+	if buf == nil || buf.Cap() > maxPooledResponseBodySize {
+		return
+	}
+	buf.Reset()
+	responseBufPool.Put(buf)
+}
 
 func (p *BaseClient) send(req *http.Request, result any) error {
 	client := p.HttpClient
@@ -42,12 +57,13 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 	}()
 
 	var body []byte
+	var pooledBuf *bytes.Buffer
 	isDebug := p.debugWriter != nil
 	if isDebug {
-		var err error
-		body, err = io.ReadAll(res.Body)
-		if err != nil {
-			return fmt.Errorf("응답 본문 읽기 실패: %w", err)
+		var readErr error
+		body, readErr = io.ReadAll(res.Body)
+		if readErr != nil {
+			return fmt.Errorf("응답 본문 읽기 실패: %w", readErr)
 		}
 		bodyFullyRead = true
 
@@ -62,9 +78,9 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 			if isDebug {
 				bodyReader = bytes.NewReader(body)
 			}
-			matched, err := p.ErrorDecoder(bodyReader, res.StatusCode)
+			matched, decodeErr := p.ErrorDecoder(bodyReader, res.StatusCode)
 			if matched {
-				return err
+				return decodeErr
 			}
 		}
 		return fmt.Errorf("API 요청 실패 (상태 코드 %d)", res.StatusCode)
@@ -79,11 +95,25 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 	}
 
 	if !isDebug {
-		body, err = io.ReadAll(res.Body)
-		if err != nil {
-			return fmt.Errorf("응답 본문 읽기 실패: %w", err)
+		pooledBuf = responseBufPool.Get().(*bytes.Buffer)
+		pooledBuf.Reset()
+		var first [512]byte
+		n, readErr := res.Body.Read(first[:])
+		if n > 0 {
+			pooledBuf.Write(first[:n])
+		}
+		if readErr == nil {
+			if _, readErr = pooledBuf.ReadFrom(res.Body); readErr != nil {
+				putResponseBuf(pooledBuf)
+				return fmt.Errorf("응답 본문 읽기 실패: %w", readErr)
+			}
+		} else if readErr != io.EOF {
+			putResponseBuf(pooledBuf)
+			return fmt.Errorf("응답 본문 읽기 실패: %w", readErr)
 		}
 		bodyFullyRead = true
+		body = pooledBuf.Bytes()
+		defer putResponseBuf(pooledBuf)
 	}
 
 	if err := json.NewDecoder(bytes.NewReader(body)).Decode(result); err != nil {
@@ -91,7 +121,11 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 			return nil
 		}
 		if p.ErrorDecoder != nil {
-			matched, decodeErr := p.ErrorDecoder(bytes.NewReader(body), res.StatusCode)
+			fallbackBody := body
+			if pooledBuf != nil {
+				fallbackBody = append([]byte(nil), body...)
+			}
+			matched, decodeErr := p.ErrorDecoder(bytes.NewReader(fallbackBody), res.StatusCode)
 			if matched {
 				return decodeErr
 			}
