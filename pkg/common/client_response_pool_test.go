@@ -1,6 +1,7 @@
 package common
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -10,7 +11,6 @@ import (
 )
 
 func TestSend_PooledBuffer_DecodedStringsSurviveBufferReuse(t *testing.T) {
-	// Given: sequential non-debug responses decode string values from pooled buffers.
 	payloadA := `{"id":"alpha","payload":"` + strings.Repeat("A", 700) + `"}`
 	payloadB := `{"id":"beta","payload":"` + strings.Repeat("B", 900) + `"}`
 	payloadC := `{"id":"gamma","payload":"` + strings.Repeat("C", 1100) + `"}`
@@ -33,7 +33,6 @@ func TestSend_PooledBuffer_DecodedStringsSurviveBufferReuse(t *testing.T) {
 	}
 
 	outs := make([]outT, 0, 24)
-	// When: enough responses run to recycle pooled buffers across later reads.
 	for n := 0; n < 24; n++ {
 		var out outT
 		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.test/v1", nil)
@@ -46,7 +45,6 @@ func TestSend_PooledBuffer_DecodedStringsSurviveBufferReuse(t *testing.T) {
 		outs = append(outs, out)
 	}
 
-	// Then: earlier decoded strings remain intact after later responses reused buffers.
 	for n, out := range outs {
 		wantID := []string{"alpha", "beta", "gamma", "alpha", "beta", "gamma"}[n%6]
 		wantPayload := map[string]string{
@@ -61,7 +59,6 @@ func TestSend_PooledBuffer_DecodedStringsSurviveBufferReuse(t *testing.T) {
 }
 
 func TestSend_OversizedResponseBuffer_NotRetainedAcrossRequests(t *testing.T) {
-	// Given: a response larger than the 1 MiB pool cap, followed by normal responses.
 	largePayload := `{"id":"large","payload":"` + strings.Repeat("L", (1<<20)+4096) + `"}`
 	smallPayload := `{"id":"small","payload":"ok"}`
 	payloads := []string{largePayload, smallPayload, largePayload, smallPayload}
@@ -79,7 +76,6 @@ func TestSend_OversizedResponseBuffer_NotRetainedAcrossRequests(t *testing.T) {
 		Payload string `json:"payload"`
 	}
 
-	// When/Then: oversized and subsequent responses decode correctly.
 	for n, wantID := range []string{"large", "small", "large", "small"} {
 		var out outT
 		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.test/v1", nil)
@@ -98,11 +94,21 @@ func TestSend_OversizedResponseBuffer_NotRetainedAcrossRequests(t *testing.T) {
 		if wantID == "small" && out.Payload != "ok" {
 			t.Fatalf("small payload=%q", out.Payload)
 		}
+		if wantID == "large" {
+			// After an oversized response, a buffer obtained from the package pool must have cap <= 1 MiB limit.
+			buf, ok := responseBufPool.Get().(*bytes.Buffer)
+			if !ok || buf == nil {
+				t.Fatalf("pool returned unexpected value")
+			}
+			if buf.Cap() > maxPooledResponseBodySize {
+				t.Fatalf("pool buffer cap=%d exceeds 1 MiB limit after oversized response", buf.Cap())
+			}
+			responseBufPool.Put(buf)
+		}
 	}
 }
 
 func TestSend_FallbackDecoder_PooledPathReceivesStableBody(t *testing.T) {
-	// Given: 2xx decode failure in non-debug path triggers fallback decoder.
 	businessErr := errors.New("business")
 	payload := `{"ok":true,"count":"bad","tail":"` + strings.Repeat("z", 2048) + `"}`
 	var seen string
@@ -141,7 +147,6 @@ func TestSend_FallbackDecoder_PooledPathReceivesStableBody(t *testing.T) {
 }
 
 func TestSend_PooledPath_ChunkedBodyDecodes(t *testing.T) {
-	// Given: body arrives in chunks with unknown content length.
 	payload := `{"items":[` + strings.TrimSuffix(strings.Repeat(`{"v":1},`, 200), ",") + `]}`
 	client := &BaseClient{
 		HttpClient: newHTTPClient(func(*http.Request) (*http.Response, error) {
