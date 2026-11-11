@@ -239,6 +239,8 @@ func (c *BaseWsClient) takeConn(closedConn *gws.Conn) *gws.Conn {
 	return conn
 }
 
+var closeConnTimeout = 1 * time.Second
+
 func (c *BaseWsClient) closeConn(conn *gws.Conn) {
 	if conn == nil {
 		return
@@ -249,8 +251,12 @@ func (c *BaseWsClient) closeConn(conn *gws.Conn) {
 		return
 	}
 
+	watchdog := time.AfterFunc(closeConnTimeout, func() {
+		_ = netConn.Close()
+	})
 	if err := conn.WriteClose(1000, nil); err != nil && !errors.Is(err, gws.ErrConnClosed) {
 		c.reportError(err)
 	}
+	watchdog.Stop()
 	_ = netConn.Close()
 }
