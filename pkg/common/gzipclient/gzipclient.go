@@ -254,6 +254,7 @@ func (p *pooledReadCloser) Close() error {
 	return nil
 }
 
+// D-11: gzipclient.New RoundTrip mutates request headers and leaves ContentLength at compressed length.
 // New는 gzip 압축을 자동 처리하는 http.Client를 반환합니다.
 // baseClient를 지정하여 설정을 상속할 수 있습니다.
 // 퀀트 시스템 성능을 위해 MaxIdleConnsPerHost를 기본 2에서 100으로 상향 조정합니다.

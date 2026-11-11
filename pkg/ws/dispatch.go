@@ -7,6 +7,8 @@ import (
 	"github.com/panjf2000/ants/v2"
 )
 
+// D-1: Handlers run in parallel on an ants pool (default 16); message order is not guaranteed.
+// D-7: Handler may still be called after Disconnect returns for events already queued (up to 8192).
 func (c *BaseWsClient) enqueueEvent(event *WrappedEvent) (ok bool, err error) {
 	if event == nil {
 		return false, nil
