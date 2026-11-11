@@ -2,8 +2,39 @@ package ws
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestGlobalClockAdvancesForRemainingClientAfterExtraStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		StopGlobalClock()
+		first := NewBaseWsClient("ws://example.invalid")
+		second := NewBaseWsClient("ws://example.invalid")
+		t.Cleanup(func() {
+			if err := first.Disconnect(); err != nil {
+				t.Errorf("first Disconnect: %v", err)
+			}
+			if err := second.Disconnect(); err != nil {
+				t.Errorf("second Disconnect: %v", err)
+			}
+		})
+		synctest.Wait()
+
+		if err := first.Disconnect(); err != nil {
+			t.Fatalf("first Disconnect: %v", err)
+		}
+		synctest.Wait()
+		before := GetNow()
+		timer := time.NewTimer(150 * time.Millisecond)
+		defer timer.Stop()
+		<-timer.C
+		synctest.Wait()
+		if after := GetNow(); after <= before {
+			t.Fatalf("clock stopped with a live client: before=%d, after=%d", before, after)
+		}
+	})
+}
 
 func TestGlobalClockRefCount(t *testing.T) {
 	clockMu.Lock()
