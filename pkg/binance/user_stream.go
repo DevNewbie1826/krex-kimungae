@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -23,12 +24,16 @@ type userDataStreamWire struct {
 }
 
 func (r userDataStreamWire) marshal() ([]byte, error) {
-	data, err := json.Marshal(r)
-	if err != nil {
+	// encoding/json 기본값은 &, <, > 를 \u0026 처럼 이스케이프합니다.
+	// 그러면 서명 대상(JSON() 원문)과 전송 바이트가 달라져 서명 검증이 실패하므로 끕니다.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(r); err != nil {
 		return nil, fmt.Errorf("계좌 스트림 요청 직렬화 실패: %w", err)
 	}
 
-	return data, nil
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
 // UserDataStreamFilter 는 구독 필터입니다. (키는 이벤트 페이로드의 짧은 필드명)
@@ -61,14 +66,14 @@ func (f UserDataStreamFilter) JSON() string {
 			b.WriteByte(',')
 		}
 		first = false
-		b.WriteString(strconv.Quote(key))
+		b.WriteString(quoteJSONString(key))
 		b.WriteByte(':')
 		b.WriteByte('[')
 		for i, v := range values {
 			if i > 0 {
 				b.WriteByte(',')
 			}
-			b.WriteString(strconv.Quote(v))
+			b.WriteString(quoteJSONString(v))
 		}
 		b.WriteByte(']')
 	}
@@ -215,4 +220,19 @@ func ParseUserDataStreamResponse(data []byte) (*UserDataStreamResponse, error) {
 // 서버 ping 은 gws 가 자동 응답하므로 별도 ping 함수가 필요 없습니다.
 func NewUserDataStreamClient(opts ...ws.Option) *ws.BaseWsClient {
 	return ws.NewBaseWsClient(WsApiBaseURL, opts...)
+}
+
+// quoteJSONString 은 문자열 하나를 JSON 리터럴로 만듭니다.
+// strconv.Quote 는 \x7f 같은, JSON 에 존재하지 않는 이스케이프를 내보내므로 쓸 수 없고,
+// encoding/json 기본 동작은 &, <, > 를 이스케이프해 서명 대상과 전송 바이트를 갈라놓습니다.
+// 그래서 HTML 이스케이프를 끈 인코더로 인코딩하고 끝의 개행만 제거합니다.
+func quoteJSONString(s string) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
+		// 문자열 인코딩은 실패할 수 없습니다. 방어적으로 빈 리터럴을 돌려줍니다.
+		return `""`
+	}
+	return strings.TrimRight(buf.String(), "\n")
 }

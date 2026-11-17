@@ -185,3 +185,45 @@ func TestUserDataStreamSubscribePayload_FilterOnWireMatchesSigned(t *testing.T) 
 		t.Fatalf("filter 키 순서가 a,e,s,x 가 아닙니다: %s", want)
 	}
 }
+
+// TestUserDataStreamSubscribePayload_NoHTMLEscaping 는 필터 값에 &, <, > 가 있어도
+// 전송 바이트가 서명 대상과 같은지 확인합니다.
+// encoding/json 기본값은 이를 \u0026 처럼 이스케이프해 서명 검증이 깨집니다.
+func TestUserDataStreamSubscribePayload_NoHTMLEscaping(t *testing.T) {
+	for _, value := range []string{"A&B", "a<b>c"} {
+		filter := &UserDataStreamFilter{Assets: []string{value}}
+
+		payload, err := UserDataStreamSubscribePayload("req-1", "key", "secret", 1000, filter)
+		if err != nil {
+			t.Fatalf("payload(%q): %v", value, err)
+		}
+
+		want := filter.JSON()
+		if !strings.Contains(string(payload), `"filter":`+want) {
+			t.Fatalf("전송 filter 가 서명 대상과 다릅니다 (value=%q)\n signed=%s\n payload=%s",
+				value, want, payload)
+		}
+		if strings.Contains(string(payload), `\u00`) {
+			t.Fatalf("전송 바이트에 HTML 이스케이프가 남았습니다: %s", payload)
+		}
+	}
+}
+
+// TestUserDataStreamFilter_JSONIsValidJSON 는 JSON() 출력이 표준 JSON 으로 파싱되는지 확인합니다.
+// strconv.Quote 는 \x7f 같은 JSON 에 없는 이스케이프를 내보냅니다.
+func TestUserDataStreamFilter_JSONIsValidJSON(t *testing.T) {
+	filter := UserDataStreamFilter{
+		Assets:         []string{"A&B", "a<b>c", "del\x7f"},
+		EventTypes:     []string{"executionReport"},
+		Symbols:        []string{"BTCUSDT"},
+		ExecutionTypes: []string{"TRADE"},
+	}
+
+	var decoded map[string][]string
+	if err := json.Unmarshal([]byte(filter.JSON()), &decoded); err != nil {
+		t.Fatalf("JSON() 이 유효한 JSON 이 아닙니다: %v\n%s", err, filter.JSON())
+	}
+	if got := decoded["a"]; len(got) != 3 || got[0] != "A&B" || got[1] != "a<b>c" || got[2] != "del\x7f" {
+		t.Fatalf("a = %q", got)
+	}
+}
