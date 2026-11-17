@@ -1,6 +1,6 @@
 # krex
 
-`krex`는 Upbit/Bithumb용 Go API 클라이언트입니다. (REST + WebSocket 초안)
+`krex`는 Upbit/Bithumb/Binance용 Go API 클라이언트입니다. (REST + WebSocket 초안)
 
 ## 주요 기능
 
@@ -9,6 +9,7 @@
 - `DoQuery`/`DoBody` 기반의 일관된 요청 인터페이스
 - query/body 직렬화 일관성 유지(서명 입력과 전송 파라미터 정합)
 - `pkg/ws`의 `BaseWsClient`로 공통 WebSocket 런타임 제공 (초안)
+- `pkg/binance`는 HMAC-SHA256 서명(SIGNED 엔드포인트)과 신형 계좌 스트림(`userDataStream.subscribe.signature`) 지원
 
 ## 디렉터리 구조
 
@@ -18,12 +19,14 @@
 ├── cmd/                    # 실거래소 검증 실행 코드
 │   ├── verify_upbit/
 │   ├── verify_bithumb/
+│   ├── verify_binance/
 │   └── soak_ws/            # WebSocket soak 테스트 러너
 ├── auth_check/             # 실호출 인증·서명 검증 러너
 ├── pkg/
 │   ├── common/             # REST 공통 클라이언트/직렬화/gzipclient
 │   ├── upbit/              # Upbit REST API
 │   ├── bithumb/            # Bithumb REST API
+│   ├── binance/            # Binance REST API + 시세/계좌 스트림 헬퍼
 │   └── ws/                 # WebSocket 공통 런타임(초안)
 └── docs/                   # 거래소 API 문서 (미배포, gitignore 처리된 참고 자료)
 ```
@@ -47,6 +50,8 @@ UPBIT_ACCESS_KEY=...
 UPBIT_SECRET_KEY=...
 BITHUMB_ACCESS_KEY=...
 BITHUMB_SECRET_KEY=...
+BINANCE_API_KEY=...
+BINANCE_SECRET_KEY=...
 ```
 
 3) 실행
@@ -55,7 +60,7 @@ BITHUMB_SECRET_KEY=...
 go run .
 ```
 
-루트 `main.go`는 양쪽 거래소의 잔고 조회(`GetAccounts`)를 반복 실행하는 읽기 전용 예제입니다. 실주문을 포함하는 검증 러너는 아래 "검증 커맨드" 섹션을 참고하세요.
+루트 `main.go`는 세 거래소의 잔고 조회(`GetAccounts`)를 반복 실행하는 읽기 전용 예제입니다. 실주문을 포함하는 검증 러너는 아래 "검증 커맨드" 섹션을 참고하세요.
 
 ## 사용 예시
 
@@ -195,11 +200,12 @@ func main() {
 }
 ```
 
-### 3. 신규 거래소 연동 확장 예시 (e.g. Binance)
+### 3. Binance (REST + WebSocket)
 
-`krex`는 `BaseClient`와 `BaseWsClient`를 통해 외부 거래소 연동 확장이 매우 쉽습니다. 다음은 **바이낸스(Binance)** REST 및 WebSocket을 연동하는 심플한 구조 예시입니다.
+`pkg/binance`는 Upbit/Bithumb과 같은 형태로 `common.BaseClient`/`ws.BaseWsClient`를 재사용합니다.
+서명 방식만 Binance 규칙(HMAC-SHA256, 쿼리 문자열 서명)으로 다릅니다.
 
-#### Binance REST 클라이언트 구성 예시
+#### REST 호출
 
 ```go
 package main
@@ -207,88 +213,82 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
-	"net/http"
+	"os"
 
-	"github.com/DevNewbie1826/krex/pkg/common"
+	"github.com/DevNewbie1826/krex/pkg/binance"
 )
 
-// 신규 거래소용 에러 디코더 작성
-func binanceErrorDecoder() common.ErrorDecoder {
-	return func(r io.Reader, statusCode int) (bool, error) {
-		// 바이낸스 에러 포맷 파싱 {"code": -1121, "msg": "Invalid symbol."}
-		// 일치하면 true와 커스텀 에러 리턴, 아니면 false 리턴
-		return false, nil
-	}
-}
-
 func main() {
-	// 1. BaseClient를 사용하여 바이낸스 연동 클라이언트 셋업
-	// (공개 API라 키/서명은 비워두고, 필요하면 Signer 함수를 주입)
-	client := common.NewClient(
-		"https://api.binance.com", // BaseUrl
-		"",                        // ApiKey
-		"",                        // ApiSecretKey
-		"",                        // Passphrase
-		nil,                       // Signer (공개 API는 불필요)
-		binanceErrorDecoder(),     // 거래소 전용 에러 디코더 주입
-	)
+	client := binance.NewClient(os.Getenv("BINANCE_API_KEY"), os.Getenv("BINANCE_SECRET_KEY"))
+	ctx := context.Background()
 
-	// 2. REST API 호출
-	var result struct {
-		Price string `json:"price"`
-		Mins  int    `json:"mins"`
-	}
-
-	// GET /api/v3/avgPrice?symbol=BTCUSDT
-	query := map[string]any{"symbol": "BTCUSDT"}
-	err := client.DoQuery(context.Background(), http.MethodGet, false, "/api/v3/avgPrice", query, &result)
-
+	// 공개 API (서명 불필요)
+	tickers, err := client.ListTickers(ctx, &binance.ListTickersRequest{Symbol: "BTCUSDT"})
 	if err != nil {
 		panic(err)
 	}
-	fmt.Printf("Binance BTCUSDT Avg Price: %s\n", result.Price)
+	fmt.Printf("BTCUSDT: %s\n", tickers[0].LastPrice)
+
+	// 서명 API (SIGNED)
+	accounts, err := client.GetAccounts(ctx)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("보유 자산 종류: %d개\n", len(accounts))
+
+	// 주문 규칙(tickSize/stepSize/minNotional) — 주문 전 필수 확인
+	rules, err := client.ListSymbolRules(ctx, []string{"BTCUSDT"})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("stepSize=%s\n", rules[0].StepSize)
 }
 ```
 
-#### Binance WebSocket 구독 예시
-
-바이낸스의 경우 구독 메시지를 보내는 방식이 다릅니다.
+주문은 Upbit과 동일하게 `ord_type` 대신 `Type`/`TimeInForce`를 씁니다.
 
 ```go
-package main
+res, err := client.NewOrder(ctx, &binance.NewOrderRequest{
+	Symbol:      "BTCUSDT",
+	Side:        binance.SideBuy,
+	Type:        binance.OrderTypeLimit,
+	TimeInForce: binance.TimeInForceGTC,
+	Quantity:    "0.001",
+	Price:       "50000",
+})
+```
 
-import (
-	"fmt"
+`TestOrder`는 실제 주문 없이 서명/파라미터 검증만 수행합니다(`POST /api/v3/order/test`).
+주문과 출금은 라이브러리가 자동 재시도하지 않습니다.
 
-	"github.com/DevNewbie1826/krex/pkg/ws"
-)
+#### WebSocket
 
-func main() {
-	// 바이낸스 실시간 시세 스트림 주소
-	client := ws.NewBaseWsClient(
-		"wss://stream.binance.com:9443/ws",
-		ws.WithHandlerFunc(func(ev *ws.WrappedEvent) {
-			fmt.Println("Binance WS Data:", string(ev.Buffer.Bytes()))
-		}),
-	)
+시세 스트림은 combined 방식 URL에 스트림 이름을 실어 보내므로 구독 메시지가 필요 없습니다.
 
-	_ = client.Connect()
-	defer client.Disconnect()
+```go
+client := binance.NewMarketStreamClient(binance.MarketStreamURL([]string{
+	binance.TradeStream("BTCUSDT"),
+	binance.BookTickerStream("BTCUSDT"),
+}, true))
+defer client.Disconnect()
 
-	// 바이낸스 방식의 구독 메시지 전송
-	subscribeMsg := []byte(`{
-		"method": "SUBSCRIBE",
-		"params": ["btcusdt@trade"],
-		"id": 1
-	}`)
-	_ = client.Subscribe(subscribeMsg)
-
-	select {}
+if err := client.Connect(); err != nil {
+	panic(err)
 }
 ```
 
----
+계좌 스트림은 **listenKey를 쓰지 않습니다**. Binance는 Spot REST listenKey 엔드포인트
+(`POST/PUT/DELETE /api/v3/userDataStream`)를 폐지하고, WebSocket API의 서명 구독으로 대체했습니다.
+
+```go
+payload, err := binance.UserDataStreamSubscribePayload(
+	"req-1", apiKey, secretKey, timestamp, // timestamp는 서버 시각(ms) 기준
+	nil, // 또는 &binance.UserDataStreamFilter{EventTypes: []string{"executionReport"}}
+)
+```
+
+수신한 제어 응답은 `binance.ParseUserDataStreamResponse`로 파싱합니다.
+구독 해제는 `binance.UserDataStreamUnsubscribePayload`를 사용합니다.
 
 ### 운영 시 주의사항
 
@@ -493,24 +493,37 @@ SOAK_SUMMARY_FILE=/tmp/soak_summary.json SOAK_EXCHANGE=upbit SOAK_DURATION=8h SO
 go test ./... -count=1
 
 # 패키지 단위 테스트
-go test ./pkg/common ./pkg/upbit ./pkg/bithumb -count=1
+go test ./pkg/common ./pkg/upbit ./pkg/bithumb ./pkg/binance -count=1
 
 # 실행 엔트리포인트 컴파일 체크
-go test ./cmd/verify_upbit ./cmd/verify_bithumb -count=1
+go test ./cmd/verify_upbit ./cmd/verify_bithumb ./cmd/verify_binance -count=1
 
 # 전체 빌드
 go build -buildvcs=false ./...
 ```
 
-### 실거래소 검증 러너 (verify_upbit / verify_bithumb)
+### 실거래소 검증 러너 (verify_upbit / verify_bithumb / verify_binance)
 
-`cmd/verify_upbit`, `cmd/verify_bithumb`는 실제 거래소 API를 호출하는 검증 러너입니다. `.env` 또는 환경변수에서 각 거래소의 `*_ACCESS_KEY`/`*_SECRET_KEY`를 읽습니다.
+`cmd/verify_upbit`, `cmd/verify_bithumb`, `cmd/verify_binance`는 실제 거래소 API를 호출하는 검증 러너입니다. `.env` 또는 환경변수에서 각 거래소의 `*_ACCESS_KEY`/`*_SECRET_KEY`(Binance는 `BINANCE_API_KEY`/`BINANCE_SECRET_KEY`)를 읽습니다.
 
 ⚠️ **주의**: 이 러너들은 실주문을 포함합니다. 예를 들어 `verify_upbit`는 현재가 기준 -10% 지정가 매수 주문(`NewOrder`) 후 취소하는 시나리오를 실제로 실행합니다. 실제 입금 주소 생성, 원화 입금/출금, 디지털 자산 출금처럼 되돌릴 수 없는 동작만 `skipAPI`로 제외되어 있습니다. 실행하면 실계좌에 주문이 나가므로, 키 권한과 잔고를 확인하고 신중하게 실행하세요.
 
 ```bash
 go run ./cmd/verify_upbit
 go run ./cmd/verify_bithumb
+go run ./cmd/verify_binance
+```
+
+`verify_binance`는 다릅니다. 주문 생성/조회/취소는 `LIVE_ORDER_TEST=YES`를 설정할 때만 실행되고,
+미설정 시 읽기 전용 호출(잔고·시세·주문 조회)과 `TestOrder`(실주문 없음)만 수행합니다.
+출금(`Withdraw`)은 어떤 경우에도 실행하지 않습니다.
+
+```bash
+# 읽기 전용 (권장)
+go run ./cmd/verify_binance
+
+# 실주문 포함
+LIVE_ORDER_TEST=YES go run ./cmd/verify_binance
 ```
 
 ### 인증·서명 검증 러너 (auth_check)

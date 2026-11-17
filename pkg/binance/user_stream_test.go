@@ -1,0 +1,187 @@
+package binance
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+// TestUserDataStreamFilter_JSONSortedNoWhitespace 은 서명 대상이 되는 필터 직렬화가
+// 문서 규칙(키 알파벳순 a,e,s,x / 요소 사이 공백 없음)을 지키는지 확인합니다.
+// 이 형식이 틀리면 서버 서명 검증이 실패합니다.
+func TestUserDataStreamFilter_JSONSortedNoWhitespace(t *testing.T) {
+	filter := UserDataStreamFilter{
+		Symbols:        []string{"BTCUSDT"},
+		EventTypes:     []string{"executionReport"},
+		ExecutionTypes: []string{"TRADE"},
+		Assets:         []string{"BTC"},
+	}
+
+	const want = `{"a":["BTC"],"e":["executionReport"],"s":["BTCUSDT"],"x":["TRADE"]}`
+	if got := filter.JSON(); got != want {
+		t.Fatalf("filter JSON = %s\nwant %s", got, want)
+	}
+}
+
+func TestUserDataStreamFilter_OmitsEmptyKeys(t *testing.T) {
+	filter := UserDataStreamFilter{EventTypes: []string{"executionReport"}}
+
+	const want = `{"e":["executionReport"]}`
+	if got := filter.JSON(); got != want {
+		t.Fatalf("filter JSON = %s, want %s", got, want)
+	}
+}
+
+// TestSignUserDataStream_SortsAndIncludesFilter 는 서명 입력이
+// "apiKey=...&filter=...&timestamp=..." 알파벳순인지 확인합니다.
+func TestSignUserDataStream_SortsAndIncludesFilter(t *testing.T) {
+	filter := &UserDataStreamFilter{EventTypes: []string{"executionReport"}}
+
+	params, signature, err := SignUserDataStream("key", "secret", 1499827319559, filter)
+	if err != nil {
+		t.Fatalf("SignUserDataStream: %v", err)
+	}
+
+	const signed = `apiKey=key&filter={"e":["executionReport"]}&timestamp=1499827319559`
+	if want := hmacSHA256Hex("secret", signed); signature != want {
+		t.Fatalf("signature = %s, want %s (signed=%q)", signature, want, signed)
+	}
+
+	if params["apiKey"] != "key" || params["timestamp"] != int64(1499827319559) {
+		t.Fatalf("params = %v", params)
+	}
+	if params["signature"] != signature {
+		t.Fatalf("params signature = %v, want %s", params["signature"], signature)
+	}
+	if got, ok := params["filter"].(json.RawMessage); !ok || string(got) != filter.JSON() {
+		t.Fatalf("params filter = %v, want raw %s", params["filter"], filter.JSON())
+	}
+}
+
+// TestSignUserDataStream_NoFilter 는 필터 없이 서명할 때 filter 키가
+// 서명 입력에 끼어들지 않는지 확인합니다.
+func TestSignUserDataStream_NoFilter(t *testing.T) {
+	_, signature, err := SignUserDataStream("key", "secret", 1000, nil)
+	if err != nil {
+		t.Fatalf("SignUserDataStream: %v", err)
+	}
+
+	const signed = "apiKey=key&timestamp=1000"
+	if want := hmacSHA256Hex("secret", signed); signature != want {
+		t.Fatalf("signature = %s, want %s", signature, want)
+	}
+}
+
+func TestSignUserDataStream_RejectsEmptyFilter(t *testing.T) {
+	if _, _, err := SignUserDataStream("key", "secret", 1000, &UserDataStreamFilter{}); err == nil {
+		t.Fatal("빈 필터는 에러여야 합니다 (서버가 거부)")
+	}
+}
+
+func TestSignUserDataStream_RejectsMissingInputs(t *testing.T) {
+	tests := []struct {
+		name      string
+		apiKey    string
+		secretKey string
+		timestamp int64
+	}{
+		{"no apiKey", "", "s", 1},
+		{"no secretKey", "k", "", 1},
+		{"no timestamp", "k", "s", 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, _, err := SignUserDataStream(tt.apiKey, tt.secretKey, tt.timestamp, nil); err == nil {
+				t.Fatal("에러가 반환되어야 합니다")
+			}
+		})
+	}
+}
+
+// TestUserDataStreamSubscribePayload_Shape 는 실제 전송 JSON 이
+// WebSocket API 요청 형식(method/id/params)과 일치하는지 확인합니다.
+func TestUserDataStreamSubscribePayload_Shape(t *testing.T) {
+	payload, err := UserDataStreamSubscribePayload("req-1", "key", "secret", 1000,
+		&UserDataStreamFilter{EventTypes: []string{"outboundAccountPosition"}})
+	if err != nil {
+		t.Fatalf("payload: %v", err)
+	}
+
+	if !strings.Contains(string(payload), `"method":"userDataStream.subscribe.signature"`) {
+		t.Fatalf("method 가 없습니다: %s", payload)
+	}
+	if !strings.Contains(string(payload), `"id":"req-1"`) {
+		t.Fatalf("id 가 없습니다: %s", payload)
+	}
+
+	var decoded struct {
+		Params map[string]any `json:"params"`
+	}
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("유효한 JSON 이 아닙니다: %v", err)
+	}
+
+	// 서명이 실제 전송 params 로 재계산되는지 확인 (서버와 같은 방식)
+	signature, ok := decoded.Params["signature"].(string)
+	if !ok || signature == "" {
+		t.Fatalf("signature 가 없습니다: %v", decoded.Params)
+	}
+	if want := hmacSHA256Hex("secret",
+		`apiKey=key&filter={"e":["outboundAccountPosition"]}&timestamp=1000`); signature != want {
+		t.Fatalf("signature = %s, want %s", signature, want)
+	}
+}
+
+func TestUserDataStreamUnsubscribePayload(t *testing.T) {
+	t.Run("all subscriptions", func(t *testing.T) {
+		payload, err := UserDataStreamUnsubscribePayload("req-2", nil)
+		if err != nil {
+			t.Fatalf("payload: %v", err)
+		}
+		if !strings.Contains(string(payload), `"method":"userDataStream.unsubscribe"`) {
+			t.Fatalf("method 가 없습니다: %s", payload)
+		}
+		if strings.Contains(string(payload), "params") {
+			t.Fatalf("subscriptionId 가 없으면 params 를 생략해야 합니다: %s", payload)
+		}
+	})
+
+	t.Run("specific subscription", func(t *testing.T) {
+		id := 3
+		payload, err := UserDataStreamUnsubscribePayload("req-3", &id)
+		if err != nil {
+			t.Fatalf("payload: %v", err)
+		}
+		if !strings.Contains(string(payload), `"subscriptionId":3`) {
+			t.Fatalf("subscriptionId 가 없습니다: %s", payload)
+		}
+	})
+}
+
+// TestUserDataStreamSubscribePayload_FilterOnWireMatchesSigned 는 4개 키를 모두 가진 필터에서
+// 전송되는 filter 바이트가 서명 대상 문자열과 완전히 같은지 확인합니다.
+// 둘이 어긋나면(예: 구조체 필드 순서 사용) 서버 서명 검증이 조용히 실패합니다.
+func TestUserDataStreamSubscribePayload_FilterOnWireMatchesSigned(t *testing.T) {
+	filter := &UserDataStreamFilter{
+		Assets:         []string{"BTC"},
+		EventTypes:     []string{"executionReport"},
+		Symbols:        []string{"BTCUSDT"},
+		ExecutionTypes: []string{"TRADE"},
+	}
+
+	payload, err := UserDataStreamSubscribePayload("req-1", "key", "secret", 1000, filter)
+	if err != nil {
+		t.Fatalf("payload: %v", err)
+	}
+
+	want := filter.JSON()
+	if !strings.Contains(string(payload), `"filter":`+want) {
+		t.Fatalf("전송 filter 가 서명 대상과 다릅니다\n signed=%s\n payload=%s", want, payload)
+	}
+
+	// 문서 규칙: 키는 알파벳순 a,e,s,x
+	if !strings.HasPrefix(want, `{"a":`) {
+		t.Fatalf("filter 키 순서가 a,e,s,x 가 아닙니다: %s", want)
+	}
+}

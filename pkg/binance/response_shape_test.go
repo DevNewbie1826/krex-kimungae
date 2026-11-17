@@ -1,0 +1,300 @@
+package binance
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// TestListTickers_SingleSymbolReturnsSlice 는 Binance 가 단일 심볼 요청에 객체를
+// 반환할 때도 호출 측은 항상 슬라이스를 받는지 확인합니다. (호출 측 분기 제거)
+func TestListTickers_SingleSymbolReturnsSlice(t *testing.T) {
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		return newResponse(http.StatusOK, `{"symbol":"BTCUSDT","lastPrice":"50000.10","priceChangePercent":"1.5"}`), nil
+	})
+
+	tickers, err := c.ListTickers(context.Background(), &ListTickersRequest{Symbol: "BTCUSDT"})
+	if err != nil {
+		t.Fatalf("ListTickers: %v", err)
+	}
+	if len(tickers) != 1 {
+		t.Fatalf("len = %d, want 1", len(tickers))
+	}
+	if tickers[0].LastPrice != "50000.10" {
+		t.Fatalf("lastPrice = %q, want %q", tickers[0].LastPrice, "50000.10")
+	}
+}
+
+func TestListTickers_MultipleSymbols(t *testing.T) {
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		if !strings.Contains(req.URL.RawQuery, "symbols=") {
+			t.Fatalf("symbols 파라미터가 없습니다: %q", req.URL.RawQuery)
+		}
+		return newResponse(http.StatusOK, `[{"symbol":"BTCUSDT","lastPrice":"1"},{"symbol":"ETHUSDT","lastPrice":"2"}]`), nil
+	})
+
+	tickers, err := c.ListTickers(context.Background(), &ListTickersRequest{Symbols: []string{"BTCUSDT", "ETHUSDT"}})
+	if err != nil {
+		t.Fatalf("ListTickers: %v", err)
+	}
+	if len(tickers) != 2 {
+		t.Fatalf("len = %d, want 2", len(tickers))
+	}
+}
+
+// TestListCandles_ParsesArrayPositions 는 kline 배열의 위치 기반 파싱이
+// 시가/고가/저가/종가/거래량/체결수를 정확히 매핑하는지 확인합니다.
+// (Binance 는 객체가 아니라 12원소 배열을 반환하므로 오프셋 실수가 잦습니다.)
+func TestListCandles_ParsesArrayPositions(t *testing.T) {
+	const body = `[
+		[1499040000000,"0.01634790","0.80000000","0.01575800","0.01577100","148976.11427815",
+		 1499644799999,"2434.19055334",308,"1756.87402397","28.46694368","0"]
+	]`
+
+	var gotQuery string
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		gotQuery = req.URL.RawQuery
+		return newResponse(http.StatusOK, body), nil
+	})
+
+	candles, err := c.ListCandles(context.Background(), &ListCandlesRequest{
+		Symbol: "BTCUSDT", Interval: Interval1m, Limit: 1,
+	})
+	if err != nil {
+		t.Fatalf("ListCandles: %v", err)
+	}
+	if len(candles) != 1 {
+		t.Fatalf("len = %d, want 1", len(candles))
+	}
+
+	got := candles[0]
+	want := Kline{
+		Symbol:              "BTCUSDT",
+		Interval:            Interval1m,
+		OpenTime:            1499040000000,
+		Open:                "0.01634790",
+		High:                "0.80000000",
+		Low:                 "0.01575800",
+		Close:               "0.01577100",
+		Volume:              "148976.11427815",
+		CloseTime:           1499644799999,
+		QuoteAssetVolume:    "2434.19055334",
+		TradeCount:          308,
+		TakerBuyBaseVolume:  "1756.87402397",
+		TakerBuyQuoteVolume: "28.46694368",
+	}
+	if got != want {
+		t.Fatalf("kline = %+v\nwant %+v", got, want)
+	}
+
+	if !strings.Contains(gotQuery, "interval=1m") {
+		t.Fatalf("interval 이 쿼리에 없습니다: %q", gotQuery)
+	}
+}
+
+func TestListCandles_RejectsShortArray(t *testing.T) {
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		return newResponse(http.StatusOK, `[[1499040000000,"0.1","0.2"]]`), nil
+	})
+
+	if _, err := c.ListCandles(context.Background(), &ListCandlesRequest{
+		Symbol: "BTCUSDT", Interval: Interval1m,
+	}); err == nil {
+		t.Fatal("짧은 배열은 에러여야 합니다")
+	}
+}
+
+// TestListOrderbooks_ParsesPriceQtyPairs 는 [가격, 잔량] 2원소 배열이
+// OrderbookEntry 로 정확히 매핑되는지 확인합니다.
+func TestListOrderbooks_ParsesPriceQtyPairs(t *testing.T) {
+	const body = `{"lastUpdateId":1027024,
+		"bids":[["4.00000000","431.00000000"]],
+		"asks":[["4.00000200","12.00000000"]]}`
+
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		if !strings.Contains(req.URL.RawQuery, "symbol=BTCUSDT") {
+			t.Fatalf("symbol 이 쿼리에 없습니다: %q", req.URL.RawQuery)
+		}
+		return newResponse(http.StatusOK, body), nil
+	})
+
+	books, err := c.ListOrderbooks(context.Background(), &ListOrderbooksRequest{Symbols: []string{"BTCUSDT"}})
+	if err != nil {
+		t.Fatalf("ListOrderbooks: %v", err)
+	}
+	if len(books) != 1 {
+		t.Fatalf("len = %d, want 1", len(books))
+	}
+
+	book := books[0]
+	if book.Symbol != "BTCUSDT" {
+		t.Fatalf("symbol = %q, want BTCUSDT (응답에 심볼이 없어 요청값을 채워야 함)", book.Symbol)
+	}
+	if book.LastUpdateID != 1027024 {
+		t.Fatalf("lastUpdateId = %d", book.LastUpdateID)
+	}
+	if len(book.Bids) != 1 || book.Bids[0].Price != "4.00000000" || book.Bids[0].Quantity != "431.00000000" {
+		t.Fatalf("bids = %+v", book.Bids)
+	}
+	if len(book.Asks) != 1 || book.Asks[0].Price != "4.00000200" || book.Asks[0].Quantity != "12.00000000" {
+		t.Fatalf("asks = %+v", book.Asks)
+	}
+}
+
+// TestListClosedOrders_FiltersByState 는 종료 주문 조회가 미체결 주문을 제외하는지 확인합니다.
+func TestListClosedOrders_FiltersByState(t *testing.T) {
+	const body = `[
+		{"symbol":"BTCUSDT","orderId":1,"status":"NEW"},
+		{"symbol":"BTCUSDT","orderId":2,"status":"FILLED"},
+		{"symbol":"BTCUSDT","orderId":3,"status":"CANCELED"},
+		{"symbol":"BTCUSDT","orderId":4,"status":"PARTIALLY_FILLED"}
+	]`
+
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		return newResponse(http.StatusOK, body), nil
+	})
+
+	orders, err := c.ListClosedOrders(context.Background(), &ListClosedOrdersRequest{Symbol: "BTCUSDT"})
+	if err != nil {
+		t.Fatalf("ListClosedOrders: %v", err)
+	}
+	if len(orders) != 2 {
+		t.Fatalf("len = %d, want 2 (FILLED, CANCELED 만)", len(orders))
+	}
+	if orders[0].OrderID != 2 || orders[1].OrderID != 3 {
+		t.Fatalf("orderIds = %d,%d, want 2,3", orders[0].OrderID, orders[1].OrderID)
+	}
+}
+
+// TestListSymbolRules_ExtractsFilters 는 exchangeInfo 필터에서
+// tickSize/stepSize/minNotional 만 뽑아내는지 확인합니다.
+func TestListSymbolRules_ExtractsFilters(t *testing.T) {
+	const body = `{"timezone":"UTC","serverTime":1,"rateLimits":[],"exchangeFilters":[],"symbols":[
+		{"symbol":"BTCUSDT","status":"TRADING","baseAsset":"BTC","quoteAsset":"USDT",
+		 "filters":[
+			{"filterType":"PRICE_FILTER","minPrice":"0.01000000","maxPrice":"1000000.00000000","tickSize":"0.01000000"},
+			{"filterType":"LOT_SIZE","minQty":"0.00001000","maxQty":"9000.00000000","stepSize":"0.00001000"},
+			{"filterType":"NOTIONAL","minNotional":"5.00000000","applyMinToMarket":true}
+		 ]}
+	]}`
+
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		return newResponse(http.StatusOK, body), nil
+	})
+
+	rules, err := c.ListSymbolRules(context.Background(), []string{"BTCUSDT"})
+	if err != nil {
+		t.Fatalf("ListSymbolRules: %v", err)
+	}
+	if len(rules) != 1 {
+		t.Fatalf("len = %d, want 1", len(rules))
+	}
+
+	want := SymbolRules{
+		Symbol: "BTCUSDT", Status: SymbolStatusTrading, BaseAsset: "BTC", QuoteAsset: "USDT",
+		TickSize: "0.01000000", MinPrice: "0.01000000", MaxPrice: "1000000.00000000",
+		StepSize: "0.00001000", MinQty: "0.00001000", MaxQty: "9000.00000000",
+		MinNotional: "5.00000000",
+	}
+	if rules[0] != want {
+		t.Fatalf("rules = %+v\nwant %+v", rules[0], want)
+	}
+}
+
+// TestListClosedOrders_PagesPastRecentOpenOrders 는 최근 미체결 주문이 limit 을 가득 채워도
+// 종료 주문을 찾을 때까지 과거로 페이지를 넘기는지 확인합니다.
+// 한 번의 응답만 거르던 구현은 이 상황에서 조용히 0건을 반환했습니다.
+func TestListClosedOrders_PagesPastRecentOpenOrders(t *testing.T) {
+	const page1 = `[
+		{"symbol":"BTCUSDT","orderId":30,"status":"NEW","time":3000},
+		{"symbol":"BTCUSDT","orderId":29,"status":"NEW","time":2900}
+	]`
+	const page2 = `[
+		{"symbol":"BTCUSDT","orderId":20,"status":"FILLED","time":2000},
+		{"symbol":"BTCUSDT","orderId":19,"status":"CANCELED","time":1900}
+	]`
+
+	var endTimes []string
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		endTimes = append(endTimes, req.URL.Query().Get("endTime"))
+		if len(endTimes) == 1 {
+			return newResponse(http.StatusOK, page1), nil
+		}
+		return newResponse(http.StatusOK, page2), nil
+	})
+
+	orders, err := c.ListClosedOrders(context.Background(), &ListClosedOrdersRequest{
+		Symbol: "BTCUSDT",
+		Limit:  2,
+	})
+	if err != nil {
+		t.Fatalf("ListClosedOrders: %v", err)
+	}
+	if len(orders) != 2 {
+		t.Fatalf("len = %d, want 2 (두 번째 페이지에서 채워야 합니다)", len(orders))
+	}
+	if orders[0].OrderID != 20 || orders[1].OrderID != 19 {
+		t.Fatalf("orderIds = %d,%d, want 20,19", orders[0].OrderID, orders[1].OrderID)
+	}
+	if len(endTimes) != 2 {
+		t.Fatalf("요청 횟수 = %d, want 2 (페이지를 넘겨야 합니다)", len(endTimes))
+	}
+	if endTimes[1] != "2899" {
+		t.Fatalf("두 번째 endTime = %q, want 2899 (가장 오래된 주문 직전)", endTimes[1])
+	}
+}
+
+// TestListClosedOrders_StopsWhenHistoryExhausted 는 짧은 페이지를 받으면
+// 더 요청하지 않고 끝내는지 확인합니다. (무한 루프 방지)
+func TestListClosedOrders_StopsWhenHistoryExhausted(t *testing.T) {
+	requests := 0
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		requests++
+		return newResponse(http.StatusOK, `[{"symbol":"BTCUSDT","orderId":1,"status":"NEW","time":1000}]`), nil
+	})
+
+	orders, err := c.ListClosedOrders(context.Background(), &ListClosedOrdersRequest{Symbol: "BTCUSDT", Limit: 2})
+	if err != nil {
+		t.Fatalf("ListClosedOrders: %v", err)
+	}
+	if len(orders) != 0 {
+		t.Fatalf("len = %d, want 0", len(orders))
+	}
+	if requests != 1 {
+		t.Fatalf("요청 횟수 = %d, want 1 (짧은 페이지에서 멈춰야 합니다)", requests)
+	}
+}
+
+// TestGetDeposit_NotFoundIsTypedError 는 결과가 0건일 때 (nil, nil) 이 아니라
+// errors.Is(err, ErrNotFound) 로 판별 가능한 에러를 반환하는지 확인합니다.
+// (nil, nil) 은 호출 측 nil 역참조로 이어집니다.
+func TestGetDeposit_NotFoundIsTypedError(t *testing.T) {
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		return newResponse(http.StatusOK, `[]`), nil
+	})
+
+	deposit, err := c.GetDeposit(context.Background(), &GetDepositRequest{Coin: "BTC"})
+	if err == nil {
+		t.Fatalf("err = nil, want ErrNotFound (deposit=%v)", deposit)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want errors.Is(err, ErrNotFound)", err)
+	}
+}
+
+// TestGetWithdrawal_NotFoundIsTypedError 는 출금 조회도 같은 규약을 따르는지 확인합니다.
+func TestGetWithdrawal_NotFoundIsTypedError(t *testing.T) {
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		return newResponse(http.StatusOK, `[]`), nil
+	})
+
+	withdrawal, err := c.GetWithdrawal(context.Background(), &GetWithdrawalRequest{Coin: "BTC"})
+	if err == nil {
+		t.Fatalf("err = nil, want ErrNotFound (withdrawal=%v)", withdrawal)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want errors.Is(err, ErrNotFound)", err)
+	}
+}
