@@ -543,3 +543,70 @@ func TestQueryBuilders_AcceptDocLegalCombinations(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateNewOrder_RequiresPerTypeParams 는 주문 유형별 필수 파라미터 누락을
+// 요청 전에 잡는지 확인합니다. (rest-api.md:2185-2191 표)
+// 놓치면 서버가 -1102/-1106 으로 거부하고 호출 측은 어떤 필드가 빠졌는지 모릅니다.
+func TestValidateNewOrder_RequiresPerTypeParams(t *testing.T) {
+	missing := []struct {
+		name string
+		req  *NewOrderRequest
+	}{
+		{"LIMIT without timeInForce", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeLimit, Quantity: "1", Price: "100"}},
+		{"LIMIT without price", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeLimit, TimeInForce: "GTC", Quantity: "1"}},
+		{"LIMIT without quantity", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeLimit, TimeInForce: "GTC", Price: "100"}},
+		{"MARKET without quantity or quoteOrderQty", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeMarket}},
+		{"LIMIT_MAKER without price", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeLimitMaker, Quantity: "1"}},
+		{"STOP_LOSS_LIMIT without timeInForce", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeStopLossLimit, Quantity: "1", Price: "100"}},
+		{"STOP_LOSS without quantity", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeStopLoss}},
+		{"icebergQty without GTC", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeLimit, TimeInForce: "IOC",
+			Quantity: "1", Price: "100", IcebergQty: "0.5"}},
+	}
+
+	for _, tc := range missing {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateNewOrder(tc.req); err == nil {
+				t.Fatal("err = nil, want the missing mandatory parameter rejected locally")
+			}
+		})
+	}
+}
+
+// TestValidateNewOrder_AcceptsDocumentedShapes 는 문서상 유효한 주문을 막지 않는지 확인합니다.
+func TestValidateNewOrder_AcceptsDocumentedShapes(t *testing.T) {
+	legal := []struct {
+		name string
+		req  *NewOrderRequest
+	}{
+		{"LIMIT", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeLimit, TimeInForce: "GTC",
+			Quantity: "1", Price: "100"}},
+		{"MARKET with quantity", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeMarket, Quantity: "1"}},
+		{"MARKET with quoteOrderQty", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeMarket, QuoteOrderQty: "100"}},
+		{"LIMIT_MAKER", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeLimitMaker, Quantity: "1", Price: "100"}},
+		{"STOP_LOSS", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeStopLoss, Quantity: "1", StopPrice: "90"}},
+		{"LIMIT_MAKER with icebergQty and GTC", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeLimitMaker,
+			TimeInForce: "GTC", Quantity: "1", Price: "100", IcebergQty: "0.5"}},
+	}
+
+	for _, tc := range legal {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateNewOrder(tc.req); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}

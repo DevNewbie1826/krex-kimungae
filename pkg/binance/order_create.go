@@ -2,6 +2,7 @@ package binance
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 )
 
@@ -131,6 +132,55 @@ func validateNewOrder(req *NewOrderRequest) error {
 	if req.Type == "" {
 		return errMissing("type")
 	}
+	if err := validateOrderTypeParams(req); err != nil {
+		return err
+	}
+	if req.IcebergQty != "" && req.TimeInForce != "GTC" {
+		// 문서: icebergQty 를 쓰는 주문은 timeInForce 가 GTC 여야 합니다.
+		return fmt.Errorf("icebergQty 를 사용하려면 timeInForce 가 GTC 여야 합니다 (현재 %q)", req.TimeInForce)
+	}
+
+	return nil
+}
+
+// validateOrderTypeParams 는 주문 유형별 필수 파라미터를 검사합니다.
+// (rest-api.md:2185-2191 의 표) 서버도 같은 규칙으로 거부하지만, 미리 알려주면
+// 호출 측이 어떤 필드가 빠졌는지 바로 알 수 있습니다.
+func validateOrderTypeParams(req *NewOrderRequest) error {
+	switch req.Type {
+	case OrderTypeLimit, OrderTypeStopLossLimit, OrderTypeTakeProfitLimit:
+		if req.TimeInForce == "" {
+			return fmt.Errorf("%s 주문에는 timeInForce 가 필요합니다", req.Type)
+		}
+		if err := requireQuantityAndPrice(req); err != nil {
+			return err
+		}
+	case OrderTypeLimitMaker:
+		if err := requireQuantityAndPrice(req); err != nil {
+			return err
+		}
+	case OrderTypeMarket:
+		if req.Quantity == "" && req.QuoteOrderQty == "" {
+			return errMissingOneOf("quantity", "quoteOrderQty")
+		}
+	case OrderTypeStopLoss, OrderTypeTakeProfit:
+		if req.Quantity == "" {
+			return errMissing("quantity")
+		}
+	}
+
+	return nil
+}
+
+// requireQuantityAndPrice 는 quantity 와 price 가 모두 있는지 확인합니다.
+func requireQuantityAndPrice(req *NewOrderRequest) error {
+	if req.Quantity == "" {
+		return errMissing("quantity")
+	}
+	if req.Price == "" {
+		return errMissing("price")
+	}
+
 	return nil
 }
 
