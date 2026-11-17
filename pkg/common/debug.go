@@ -16,6 +16,12 @@ func shouldMaskHeader(key string) bool {
 		return true
 	}
 
+	// Binance 는 X-MBX-APIKEY 를 씁니다. "api-key"/"api_key" 만 보면 이 헤더를
+	// 놓쳐 디버그 출력에 API 키가 평문으로 남습니다.
+	if strings.Contains(lower, "apikey") {
+		return true
+	}
+
 	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "api-key") || strings.Contains(lower, "api_key")
 }
 

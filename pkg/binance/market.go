@@ -90,18 +90,26 @@ func (c *Client) ListTradingPairs(ctx context.Context, req *ListTradingPairsRequ
 
 // GetExchangeInfo 는 exchangeInfo 전체 응답(요청 제한, 거래소 필터 포함)을 조회합니다.
 func (c *Client) GetExchangeInfo(ctx context.Context, req *ListTradingPairsRequest) (*ExchangeInfo, error) {
+	query, err := exchangeInfoQuery(req)
+	if err != nil {
+		return nil, err
+	}
+
 	var info ExchangeInfo
-	if err := c.DoQuery(ctx, http.MethodGet, false, "/api/v3/exchangeInfo", exchangeInfoQuery(req), &info); err != nil {
+	if err := c.DoQuery(ctx, http.MethodGet, false, "/api/v3/exchangeInfo", query, &info); err != nil {
 		return nil, err
 	}
 
 	return &info, nil
 }
 
-func exchangeInfoQuery(req *ListTradingPairsRequest) map[string]any {
+func exchangeInfoQuery(req *ListTradingPairsRequest) (map[string]any, error) {
 	query := map[string]any{}
 	if req == nil {
-		return query
+		return query, nil
+	}
+	if err := validateExchangeInfoQuery(req); err != nil {
+		return nil, err
 	}
 	if req.Symbol != "" {
 		query["symbol"] = req.Symbol
@@ -115,7 +123,35 @@ func exchangeInfoQuery(req *ListTradingPairsRequest) map[string]any {
 	if req.SymbolStatus != "" {
 		query["symbolStatus"] = req.SymbolStatus
 	}
-	return query
+	return query, nil
+}
+
+// validateExchangeInfoQuery 는 서버가 거부하는 파라미터 조합을 미리 걸러냅니다.
+// (rest-api.md: symbolStatus/permissions 는 symbols·symbol 과 함께 쓸 수 없습니다.)
+func validateExchangeInfoQuery(req *ListTradingPairsRequest) error {
+	if len(req.Symbols) > 0 {
+		if req.Symbol != "" {
+			return errExclusive("symbol", "symbols")
+		}
+		if req.SymbolStatus != "" {
+			return errExclusive("symbols", "symbolStatus")
+		}
+		if len(req.Permissions) > 0 {
+			return errExclusive("symbols", "permissions")
+		}
+		return nil
+	}
+
+	if req.Symbol != "" {
+		if req.SymbolStatus != "" {
+			return errExclusive("symbol", "symbolStatus")
+		}
+		if len(req.Permissions) > 0 {
+			return errExclusive("symbol", "permissions")
+		}
+	}
+
+	return nil
 }
 
 // jsonArrayParam 은 Binance 배열 파라미터를 ["A","B"] 형태의 JSON 문자열로 만듭니다.
@@ -212,8 +248,13 @@ type ListTickersRequest struct {
 // 단일 심볼 요청 시 Binance 는 객체를 반환하므로, 배열로 정규화해 돌려줍니다.
 // 요청 가중치: 심볼 1개 = 2, 21~100개 = 40, 생략/101개 이상 = 80.
 func (c *Client) ListTickers(ctx context.Context, req *ListTickersRequest) ([]Ticker, error) {
+	query, err := tickerQuery(req)
+	if err != nil {
+		return nil, err
+	}
+
 	var tickers tickerList
-	if err := c.DoQuery(ctx, http.MethodGet, false, "/api/v3/ticker/24hr", tickerQuery(req), &tickers); err != nil {
+	if err := c.DoQuery(ctx, http.MethodGet, false, "/api/v3/ticker/24hr", query, &tickers); err != nil {
 		return nil, err
 	}
 
@@ -246,10 +287,14 @@ func (l *tickerList) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func tickerQuery(req *ListTickersRequest) map[string]any {
+func tickerQuery(req *ListTickersRequest) (map[string]any, error) {
 	query := map[string]any{}
 	if req == nil {
-		return query
+		return query, nil
+	}
+	if req.Symbol != "" && len(req.Symbols) > 0 {
+		// 서버는 이 조합을 -1128 로 거부합니다.
+		return nil, errExclusive("symbol", "symbols")
 	}
 	if req.Symbol != "" {
 		query["symbol"] = req.Symbol
@@ -257,7 +302,7 @@ func tickerQuery(req *ListTickersRequest) map[string]any {
 	if len(req.Symbols) > 0 {
 		query["symbols"] = jsonArrayParam(req.Symbols)
 	}
-	return query
+	return query, nil
 }
 
 // PriceTicker 는 심볼별 최근 체결가입니다. (GET /api/v3/ticker/price)
@@ -269,8 +314,13 @@ type PriceTicker struct {
 // ListPrices 는 심볼별 최근 체결가를 조회합니다. (GET /api/v3/ticker/price)
 // Symbol/Symbols 를 모두 비우면 전체 심볼을 반환합니다.
 func (c *Client) ListPrices(ctx context.Context, req *ListTickersRequest) ([]PriceTicker, error) {
+	query, err := tickerQuery(req)
+	if err != nil {
+		return nil, err
+	}
+
 	var prices priceTickerList
-	if err := c.DoQuery(ctx, http.MethodGet, false, "/api/v3/ticker/price", tickerQuery(req), &prices); err != nil {
+	if err := c.DoQuery(ctx, http.MethodGet, false, "/api/v3/ticker/price", query, &prices); err != nil {
 		return nil, err
 	}
 

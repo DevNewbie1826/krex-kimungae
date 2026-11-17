@@ -453,3 +453,93 @@ func TestGetDeposit_TxIDAbsentFromResponseIsTypedError(t *testing.T) {
 		t.Fatalf("err = %v, want errors.Is(err, ErrNotFound)", err)
 	}
 }
+
+// TestQueryBuilders_RejectDocForbiddenCombinations 는 서버가 거부하는 파라미터 조합을
+// 요청 전에 걸러내는지 확인합니다. 놓치면 서버가 -1128/-1106 으로 거부하고,
+// 호출 측은 원인을 알 수 없는 API 에러만 받습니다.
+func TestQueryBuilders_RejectDocForbiddenCombinations(t *testing.T) {
+	cases := []struct {
+		name  string
+		build func() error
+	}{
+		{"exchangeInfo symbol+symbols", func() error {
+			_, err := exchangeInfoQuery(&ListTradingPairsRequest{Symbol: "BTCUSDT", Symbols: []string{"ETHUSDT"}})
+			return err
+		}},
+		{"exchangeInfo symbol+symbolStatus", func() error {
+			_, err := exchangeInfoQuery(&ListTradingPairsRequest{Symbol: "BTCUSDT", SymbolStatus: "TRADING"})
+			return err
+		}},
+		{"exchangeInfo symbol+permissions", func() error {
+			_, err := exchangeInfoQuery(&ListTradingPairsRequest{Symbol: "BTCUSDT", Permissions: []string{"SPOT"}})
+			return err
+		}},
+		{"exchangeInfo symbols+symbolStatus", func() error {
+			_, err := exchangeInfoQuery(&ListTradingPairsRequest{Symbols: []string{"BTCUSDT"}, SymbolStatus: "TRADING"})
+			return err
+		}},
+		{"exchangeInfo symbols+permissions", func() error {
+			_, err := exchangeInfoQuery(&ListTradingPairsRequest{Symbols: []string{"BTCUSDT"}, Permissions: []string{"SPOT"}})
+			return err
+		}},
+		{"ticker symbol+symbols", func() error {
+			_, err := tickerQuery(&ListTickersRequest{Symbol: "BTCUSDT", Symbols: []string{"ETHUSDT"}})
+			return err
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.build(); err == nil {
+				t.Fatal("err = nil, want the forbidden combination rejected locally")
+			}
+		})
+	}
+}
+
+// TestQueryBuilders_AcceptDocLegalCombinations 는 허용된 조합을 막지 않는지 확인합니다.
+// 과잉 차단은 정상 요청을 깨뜨리므로, 거부 규칙과 함께 고정합니다.
+func TestQueryBuilders_AcceptDocLegalCombinations(t *testing.T) {
+	legal := []struct {
+		name  string
+		build func() (map[string]any, error)
+		want  string
+	}{
+		{"exchangeInfo symbols alone", func() (map[string]any, error) {
+			return exchangeInfoQuery(&ListTradingPairsRequest{Symbols: []string{"BTCUSDT", "ETHUSDT"}})
+		}, "symbols"},
+		{"exchangeInfo symbolStatus alone", func() (map[string]any, error) {
+			return exchangeInfoQuery(&ListTradingPairsRequest{SymbolStatus: "TRADING"})
+		}, "symbolStatus"},
+		{"exchangeInfo permissions alone", func() (map[string]any, error) {
+			return exchangeInfoQuery(&ListTradingPairsRequest{Permissions: []string{"SPOT"}})
+		}, "permissions"},
+		{"ticker symbol alone", func() (map[string]any, error) {
+			return tickerQuery(&ListTickersRequest{Symbol: "BTCUSDT"})
+		}, "symbol"},
+		{"ticker symbols alone", func() (map[string]any, error) {
+			return tickerQuery(&ListTickersRequest{Symbols: []string{"BTCUSDT"}})
+		}, "symbols"},
+		{"ticker empty", func() (map[string]any, error) {
+			return tickerQuery(nil)
+		}, ""},
+	}
+
+	for _, tc := range legal {
+		t.Run(tc.name, func(t *testing.T) {
+			query, err := tc.build()
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.want == "" {
+				if len(query) != 0 {
+					t.Fatalf("query = %v, want empty", query)
+				}
+				return
+			}
+			if _, ok := query[tc.want]; !ok {
+				t.Fatalf("query = %v, want it to carry %q", query, tc.want)
+			}
+		})
+	}
+}

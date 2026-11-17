@@ -27,3 +27,9 @@ var ErrNotFound = errors.New("조회 결과가 없습니다")
 func errNotFoundf(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrNotFound, fmt.Sprintf(format, args...))
 }
+
+// errExclusive 는 함께 쓸 수 없는 파라미터가 동시에 지정됐을 때 반환됩니다.
+// Binance 는 이 조합을 -1128/-1106 로 거부하므로, 요청을 보내기 전에 알려줍니다.
+func errExclusive(a, b string) error {
+	return fmt.Errorf("%s 와 %s 는 함께 사용할 수 없습니다", a, b)
+}
