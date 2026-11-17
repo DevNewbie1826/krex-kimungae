@@ -211,7 +211,7 @@ func validateOrderTypeFields(req orderTypeFields) error {
 		}
 	}
 
-	// 문서: icebergQty 를 쓰는 주문은 timeInForce 가 GTC 여야 합니다. (rest-api.md:2206)
+	// 문서: icebergQty 를 쓰는 주문은 timeInForce 가 GTC 여야 합니다. (rest-api.md:2207)
 	if req.IcebergQty != "" && req.TimeInForce != TimeInForceGTC {
 		return fmt.Errorf("icebergQty 를 사용하려면 timeInForce 가 GTC 여야 합니다 (현재 %q)", req.TimeInForce)
 	}

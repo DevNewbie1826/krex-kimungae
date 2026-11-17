@@ -216,7 +216,6 @@ import (
 	"os"
 
 	"github.com/DevNewbie1826/krex/pkg/binance"
-	"github.com/DevNewbie1826/krex/pkg/ws"
 )
 
 func main() {
@@ -287,30 +286,45 @@ ws는 등록된 페이로드를 **바이트 그대로** 재전송하므로, 직�
 재전송 직전에 같은 id로 다시 서명해 이 문제를 없앱니다.
 
 ```go
-// 1. 서버 시각 오프셋 보정 (로컬 시계가 틀어졌을 때 -1021 방지)
-if _, err := client.SyncTime(ctx); err != nil {
-	panic(err)
-}
+package main
 
-wsClient := binance.NewUserDataStreamClient(
-	ws.WithHandlerFunc(func(ev *ws.WrappedEvent) {
-		// ev.Buffer는 핸들러 반환 후 풀에 반환됩니다. 보관하려면 복사하세요.
-		data := append([]byte(nil), ev.Buffer.Bytes()...)
-		_ = data // 여기서 실제 처리 (예: JSON 디코딩)
-	}),
+import (
+	"context"
+	"os"
+
+	"github.com/DevNewbie1826/krex/pkg/binance"
+	"github.com/DevNewbie1826/krex/pkg/ws"
 )
-defer wsClient.Disconnect()
 
-if err := wsClient.Connect(); err != nil {
-	panic(err)
-}
+func main() {
+	client := binance.NewClient(os.Getenv("BINANCE_API_KEY"), os.Getenv("BINANCE_SECRET_KEY"))
+	ctx := context.Background()
 
-subscriber := binance.NewUserDataStreamSubscriber(wsClient, client)
-if _, err := subscriber.Subscribe(
-	"req-1",
-	nil, // 또는 &binance.UserDataStreamFilter{EventTypes: []string{"executionReport"}}
-); err != nil {
-	panic(err)
+	// 1. 서버 시각 오프셋 보정 (로컬 시계가 틀어졌을 때 -1021 방지)
+	if _, err := client.SyncTime(ctx); err != nil {
+		panic(err)
+	}
+
+	wsClient := binance.NewUserDataStreamClient(
+		ws.WithHandlerFunc(func(ev *ws.WrappedEvent) {
+			// ev.Buffer는 핸들러 반환 후 풀에 반환됩니다. 보관하려면 복사하세요.
+			data := append([]byte(nil), ev.Buffer.Bytes()...)
+			_ = data // 여기서 실제 처리 (예: JSON 디코딩)
+		}),
+	)
+	defer wsClient.Disconnect()
+
+	if err := wsClient.Connect(); err != nil {
+		panic(err)
+	}
+
+	subscriber := binance.NewUserDataStreamSubscriber(wsClient, client)
+	if _, err := subscriber.Subscribe(
+		"req-1",
+		nil, // 또는 &binance.UserDataStreamFilter{EventTypes: []string{"executionReport"}}
+	); err != nil {
+		panic(err)
+	}
 }
 ```
 
