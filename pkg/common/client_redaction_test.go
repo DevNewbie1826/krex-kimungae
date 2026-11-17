@@ -1,6 +1,9 @@
 package common
 
 import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -73,5 +76,39 @@ func TestRedactedURL_NoQueryOrNil_Passthrough(t *testing.T) {
 	}
 	if got := redactedURL(u); got != u.String() {
 		t.Fatalf("URL without query changed: got=%q want=%q", got, u.String())
+	}
+}
+
+// TestDebugOutput_MasksBinanceAPIKeyHeader 는 디버그 출력이 Binance 인증 헤더
+// (X-MBX-APIKEY)를 평문으로 남기지 않는지 확인합니다. 이 헤더는 "api-key" 도
+// "api_key" 도 아니어서 기존 규칙을 그대로 통과했습니다.
+func TestDebugOutput_MasksBinanceAPIKeyHeader(t *testing.T) {
+	const sentinel = "APIKEY_SENTINEL_123"
+
+	cases := []string{
+		"X-MBX-APIKEY",
+		"x-mbx-apikey",
+		"X-APIKEY",
+		"ApiKey",
+	}
+
+	for _, header := range cases {
+		t.Run(header, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "https://example.com/api/v3/account?symbol=BTCUSDT", nil)
+			req.Header.Set(header, sentinel)
+
+			var out bytes.Buffer
+			writeDebugRequest(&out, req)
+
+			if strings.Contains(out.String(), sentinel) {
+				t.Fatalf("debug output leaked the API key from %s:\n%s", header, out.String())
+			}
+			// net/http 정규화(canonical MIME)로 헤더 이름의 대소문자가 바뀌므로
+			// 출력에서 "[redacted]" 표시만 확인합니다.
+			if !strings.Contains(strings.ToLower(out.String()), "apikey: [redacted]") &&
+				!strings.Contains(strings.ToLower(out.String()), "x-mbx-apikey: [redacted]") {
+				t.Fatalf("expected %s to be masked, got:\n%s", header, out.String())
+			}
+		})
 	}
 }

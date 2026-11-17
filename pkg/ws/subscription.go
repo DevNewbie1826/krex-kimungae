@@ -80,13 +80,38 @@ func (c *BaseWsClient) forgetSubscription(payload []byte) bool {
 
 func (c *BaseWsClient) replaySubscriptions() error {
 	subs := c.snapshotSubscriptions()
-	for _, payload := range subs {
+	for _, stored := range subs {
+		payload, ok := c.transformReplayPayload(stored)
+		if !ok {
+			continue
+		}
 		if err := c.enqueueSend(gws.OpcodeText, payload); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// transformReplayPayload runs the configured replay hook and reports whether
+// the payload may be replayed. A rejected payload must not be replayed with
+// stale bytes; the hook's error goes to the error reporter.
+func (c *BaseWsClient) transformReplayPayload(stored []byte) ([]byte, bool) {
+	transform := c.currentReplayTransform()
+	if transform == nil {
+		return stored, true
+	}
+
+	regenerated, err := transform(stored)
+	if err != nil {
+		c.reportError(err)
+		return nil, false
+	}
+	if len(regenerated) == 0 {
+		return nil, false
+	}
+
+	return regenerated, true
 }
 
 func (c *BaseWsClient) snapshotSubscriptions() [][]byte {

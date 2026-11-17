@@ -127,7 +127,11 @@ func (c *BaseWsClient) runWriterLoop() {
 			case replaySubscriptionsOpcode:
 				// Replay is one queue operation, so every subscription precedes
 				// ordinary sends even when the snapshot exceeds queue capacity.
-				for _, payload := range c.snapshotSubscriptions() {
+				for _, stored := range c.snapshotSubscriptions() {
+					payload, ok := c.transformReplayPayload(stored)
+					if !ok {
+						continue
+					}
 					if !c.writeQueuedMessage(conn, queuedMessage{opcode: gws.OpcodeText, payload: payload}) {
 						break
 					}
