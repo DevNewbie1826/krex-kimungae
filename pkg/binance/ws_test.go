@@ -2,6 +2,7 @@ package binance
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -92,22 +93,9 @@ func TestSubscribePayload_StringID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubscribePayload: %v", err)
 	}
-	if !contains(payload, `"id":"req-1"`) {
+	if !strings.Contains(string(payload), `"id":"req-1"`) {
 		t.Fatalf("문자열 id 가 보존되지 않았습니다: %s", payload)
 	}
-}
-
-func contains(b []byte, s string) bool {
-	return len(s) == 0 || indexOf(string(b), s) >= 0
-}
-
-func indexOf(haystack, needle string) int {
-	for i := 0; i+len(needle) <= len(haystack); i++ {
-		if haystack[i:i+len(needle)] == needle {
-			return i
-		}
-	}
-	return -1
 }
 
 // TestAllMarketTickersStream_UsesDocumentedNames 는 전체 시장 티커 스트림이

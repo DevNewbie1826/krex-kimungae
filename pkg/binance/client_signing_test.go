@@ -268,3 +268,34 @@ func TestClient_SyncTimeReturnsServerTimeAndShiftsSignature(t *testing.T) {
 		t.Fatalf("서명 timestamp 에 오프셋이 반영되지 않았습니다: %q (want %q)", gotQuery, want)
 	}
 }
+
+// TestWithBaseURL_RedirectsRequestsAndEndpoints 은 테스트넷 같은 다른 엔드포인트로
+// 실제 요청이 향하는지 확인합니다. TestnetBaseURL/WsApiTestnetBaseURL 상수는
+// 라이브러리 공개 API(pkg 밖에서 쓰는 값)이므로 여기서 실제 효과를 고정합니다.
+func TestWithBaseURL_RedirectsRequestsAndEndpoints(t *testing.T) {
+	var gotHost, gotPath string
+
+	c := NewClient("KEY", "SECRET", WithBaseURL(TestnetBaseURL))
+	c.HttpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		gotHost, gotPath = req.URL.Host, req.URL.Path
+		return newResponse(http.StatusOK, `{"serverTime":1}`), nil
+	})}
+
+	if _, err := c.SyncTime(context.Background()); err != nil {
+		t.Fatalf("SyncTime: %v", err)
+	}
+
+	wantHost := strings.TrimPrefix(TestnetBaseURL, "https://")
+	if gotHost != wantHost {
+		t.Fatalf("host = %q, want %q", gotHost, wantHost)
+	}
+	if gotPath != "/api/v3/time" {
+		t.Fatalf("path = %q, want /api/v3/time", gotPath)
+	}
+	if TestnetBaseURL == DefaultBaseURL {
+		t.Fatal("TestnetBaseURL must differ from DefaultBaseURL")
+	}
+	if WsApiTestnetBaseURL == WsApiBaseURL {
+		t.Fatal("WsApiTestnetBaseURL must differ from WsApiBaseURL")
+	}
+}
