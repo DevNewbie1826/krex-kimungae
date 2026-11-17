@@ -480,7 +480,7 @@ func main() {
 	time.Sleep(100 * time.Millisecond)
 
 	testAPI("UserDataStream.subscribe.signature", func() error {
-		return testUserDataStream(apiKey, secretKey, client)
+		return testUserDataStream(client)
 	})
 
 	// ============================================================

@@ -280,15 +280,40 @@ if err := client.Connect(); err != nil {
 계좌 스트림은 **listenKey를 쓰지 않습니다**. Binance는 Spot REST listenKey 엔드포인트
 (`POST/PUT/DELETE /api/v3/userDataStream`)를 폐지하고, WebSocket API의 서명 구독으로 대체했습니다.
 
+서명 구독에는 `timestamp`가 들어가고 서버는 `recvWindow`로 이를 검증합니다. 재연결하면
+ws는 등록된 페이로드를 **바이트 그대로** 재전송하므로, 직접 만든 페이로드를 `Subscribe`에
+넘기면 만료된 timestamp가 전송되어 `-1021`로 거부됩니다. `UserDataStreamSubscriber`가
+재전송 직전에 같은 id로 다시 서명해 이 문제를 없앱니다.
+
 ```go
-payload, err := binance.UserDataStreamSubscribePayload(
-	"req-1", apiKey, secretKey, timestamp, // timestamp는 서버 시각(ms) 기준
-	nil, // 또는 &binance.UserDataStreamFilter{EventTypes: []string{"executionReport"}}
+// 1. 서버 시각 오프셋 보정 (로컬 시계가 틀어졌을 때 -1021 방지)
+if _, err := client.SyncTime(ctx); err != nil {
+	panic(err)
+}
+
+wsClient := binance.NewUserDataStreamClient(
+	ws.WithHandlerFunc(func(ev *ws.WrappedEvent) {
+		// ev.Buffer는 핸들러 반환 후 풀에 반환됩니다. 보관하려면 복사하세요.
+		handle(ev.Buffer.Bytes())
+	}),
 )
+defer wsClient.Disconnect()
+
+if err := wsClient.Connect(); err != nil {
+	panic(err)
+}
+
+subscriber := binance.NewUserDataStreamSubscriber(wsClient, client)
+if _, err := subscriber.Subscribe(
+	"req-1",
+	nil, // 또는 &binance.UserDataStreamFilter{EventTypes: []string{"executionReport"}}
+); err != nil {
+	panic(err)
+}
 ```
 
 수신한 제어 응답은 `binance.ParseUserDataStreamResponse`로 파싱합니다.
-구독 해제는 `binance.UserDataStreamUnsubscribePayload`를 사용합니다.
+구독 해제는 `subscriber.Unsubscribe("req-1", nil)`을 사용합니다.
 
 ### 운영 시 주의사항
 

@@ -58,7 +58,7 @@ func testMarketStream(streams []string) error {
 
 // testUserDataStream 은 WebSocket API 로 계좌 스트림을 구독하고 응답을 확인합니다.
 // 2026년부터 listenKey 대신 서명 구독(userDataStream.subscribe.signature)을 씁니다.
-func testUserDataStream(apiKey, secretKey string, rest *binance.Client) error {
+func testUserDataStream(rest *binance.Client) error {
 	messages := make(chan []byte, 16)
 	errs := make(chan error, 4)
 
@@ -83,20 +83,14 @@ func testUserDataStream(apiKey, secretKey string, rest *binance.Client) error {
 	}
 
 	// 서명 타임스탬프는 서버 시각 기준이어야 합니다(로컬 시계 오차로 -1021 방지).
-	timestamp, err := rest.SyncTime(context.Background())
-	if err != nil {
+	if _, err := rest.SyncTime(context.Background()); err != nil {
 		return fmt.Errorf("서버 시각 동기화 실패: %w", err)
 	}
 
-	payload, err := binance.UserDataStreamSubscribePayload(
-		fmt.Sprintf("krex-%d", time.Now().UnixNano()),
-		apiKey, secretKey, timestamp, nil,
-	)
-	if err != nil {
-		return err
-	}
-
-	if err := client.Subscribe(payload); err != nil {
+	// 고정 페이로드를 client.Subscribe 로 직접 보내면 재연결 시 만료된 timestamp 가
+	// 그대로 재전송됩니다. Subscriber 를 써서 재전송 직전에 다시 서명합니다.
+	subscriber := binance.NewUserDataStreamSubscriber(client, rest)
+	if _, err := subscriber.Subscribe(fmt.Sprintf("krex-%d", time.Now().UnixNano()), nil); err != nil {
 		return err
 	}
 
