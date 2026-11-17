@@ -569,6 +569,18 @@ func TestValidateNewOrder_RequiresPerTypeParams(t *testing.T) {
 		{"icebergQty without GTC", &NewOrderRequest{
 			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeLimit, TimeInForce: "IOC",
 			Quantity: "1", Price: "100", IcebergQty: "0.5"}},
+		// STOP/TAKE_PROFIT 계열은 stopPrice 가 트리거입니다 (rest-api.md:2189-2192).
+		// stopPrice 없이 보내면 서버가 -1106 으로 거부합니다.
+		{"STOP_LOSS without stopPrice", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeStopLoss, Quantity: "1"}},
+		{"STOP_LOSS_LIMIT without stopPrice", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeStopLossLimit,
+			TimeInForce: "GTC", Quantity: "1", Price: "100"}},
+		{"TAKE_PROFIT without stopPrice", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeTakeProfit, Quantity: "1"}},
+		{"TAKE_PROFIT_LIMIT without stopPrice", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeTakeProfitLimit,
+			TimeInForce: "GTC", Quantity: "1", Price: "100"}},
 	}
 
 	for _, tc := range missing {
@@ -597,6 +609,14 @@ func TestValidateNewOrder_AcceptsDocumentedShapes(t *testing.T) {
 			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeLimitMaker, Quantity: "1", Price: "100"}},
 		{"STOP_LOSS", &NewOrderRequest{
 			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeStopLoss, Quantity: "1", StopPrice: "90"}},
+		{"STOP_LOSS_LIMIT", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeStopLossLimit,
+			TimeInForce: "GTC", Quantity: "1", Price: "100", StopPrice: "90"}},
+		{"TAKE_PROFIT", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeTakeProfit, Quantity: "1", StopPrice: "110"}},
+		{"TAKE_PROFIT_LIMIT", &NewOrderRequest{
+			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeTakeProfitLimit,
+			TimeInForce: "GTC", Quantity: "1", Price: "110", StopPrice: "110"}},
 		{"LIMIT_MAKER with icebergQty and GTC", &NewOrderRequest{
 			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeLimitMaker,
 			TimeInForce: "GTC", Quantity: "1", Price: "100", IcebergQty: "0.5"}},

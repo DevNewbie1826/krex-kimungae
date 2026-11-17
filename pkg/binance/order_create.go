@@ -169,6 +169,16 @@ func validateOrderTypeParams(req *NewOrderRequest) error {
 		}
 	}
 
+	// STOP/TAKE_PROFIT 계열은 트리거 가격이 있어야 주문이 성립합니다.
+	// (rest-api.md:2189-2192: `stopPrice` 또는 `trailingDelta` 가 필수)
+	// 이 클라이언트는 trailingDelta 를 모델링하지 않으므로 stopPrice 가 유일한 트리거입니다.
+	switch req.Type {
+	case OrderTypeStopLoss, OrderTypeStopLossLimit, OrderTypeTakeProfit, OrderTypeTakeProfitLimit:
+		if req.StopPrice == "" {
+			return errMissing("stopPrice")
+		}
+	}
+
 	return nil
 }
 
