@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/DevNewbie1826/krex/pkg/ws"
 )
@@ -218,8 +219,139 @@ func ParseUserDataStreamResponse(data []byte) (*UserDataStreamResponse, error) {
 
 // NewUserDataStreamClient 는 WebSocket API 클라이언트를 만듭니다.
 // 서버 ping 은 gws 가 자동 응답하므로 별도 ping 함수가 필요 없습니다.
+//
+// 서명 구독을 재연결 후에도 유지하려면 UserDataStreamSubscriber 를 쓰세요.
+// NewUserDataStreamClient 로 직접 Subscribe 하면 ws 는 원본 바이트를 그대로
+// 재전송하므로, 만료된 timestamp 가 담긴 구독이 서버에서 거부됩니다.
 func NewUserDataStreamClient(opts ...ws.Option) *ws.BaseWsClient {
 	return ws.NewBaseWsClient(WsApiBaseURL, opts...)
+}
+
+// UserDataStreamSubscriber 는 계좌 스트림 서명 구독을 관리합니다.
+//
+// 서명 파라미터에는 timestamp 가 들어가고 서버는 recvWindow 로 이를 검증합니다.
+// 재연결 시 ws 는 등록된 페이로드를 재전송하므로, 그대로 두면 만료된 timestamp 와
+// 서명이 전송되어 -1021 로 거부되고 클라이언트만 구독 중이라고 믿게 됩니다.
+// 이 타입은 재전송 직전에 같은 id 로 다시 서명해 그 문제를 없앱니다.
+type UserDataStreamSubscriber struct {
+	wsClient *ws.BaseWsClient
+	client   *Client
+
+	mu         sync.Mutex
+	registered map[string]userDataStreamRegistration
+}
+
+type userDataStreamRegistration struct {
+	payload []byte // ws 에 등록된 원본 (해제 시 동일 바이트가 필요)
+	filter  *UserDataStreamFilter
+}
+
+// NewUserDataStreamSubscriber 는 서명 구독을 자동 갱신하는 도우미를 만듭니다.
+// client 는 API 키와 서버 시각 오프셋(SyncTime)을 제공하고, wsClient 는 전송을 담당합니다.
+// 재연결 재전송 훅을 wsClient 에 설치하므로, 이 클라이언트의 구독은 모두 이 타입으로
+// 관리해야 합니다.
+func NewUserDataStreamSubscriber(wsClient *ws.BaseWsClient, client *Client) *UserDataStreamSubscriber {
+	s := &UserDataStreamSubscriber{
+		wsClient:   wsClient,
+		client:     client,
+		registered: make(map[string]userDataStreamRegistration),
+	}
+	wsClient.SetReplayTransform(s.ReplayTransform)
+
+	return s
+}
+
+// Subscribe 는 현재 서버 시각으로 서명한 구독을 전송하고 등록합니다.
+// 재연결되면 같은 id 와 필터로 다시 서명해 재전송합니다.
+func (s *UserDataStreamSubscriber) Subscribe(requestID string, filter *UserDataStreamFilter) ([]byte, error) {
+	if requestID == "" {
+		return nil, errMissing("requestID")
+	}
+
+	payload, err := s.sign(requestID, filter)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	s.registered[requestID] = userDataStreamRegistration{payload: payload, filter: filter}
+	s.mu.Unlock()
+
+	if err := s.wsClient.Subscribe(payload); err != nil {
+		s.mu.Lock()
+		delete(s.registered, requestID)
+		s.mu.Unlock()
+		return nil, err
+	}
+
+	return payload, nil
+}
+
+// Unsubscribe 는 해당 id 의 구독을 등록에서 제거하고 서버 구독 해제 요청을 보냅니다.
+// subscriptionID 가 nil 이면 해당 세션의 모든 구독을 해제합니다.
+func (s *UserDataStreamSubscriber) Unsubscribe(requestID string, subscriptionID *int) error {
+	s.mu.Lock()
+	registration, ok := s.registered[requestID]
+	delete(s.registered, requestID)
+	s.mu.Unlock()
+
+	if ok {
+		s.wsClient.Unsubscribe(registration.payload)
+	}
+
+	payload, err := UserDataStreamUnsubscribePayload(requestID, subscriptionID)
+	if err != nil {
+		return err
+	}
+
+	return s.wsClient.Send(payload)
+}
+
+// ReplayTransform 은 ws.WithReplayTransform 에 넘길 훅입니다.
+// 저장된 페이로드의 id 로 필터를 찾아 새 timestamp 로 다시 서명합니다.
+// 등록되지 않은 페이로드(예: 시세 구독)는 그대로 돌려줍니다.
+func (s *UserDataStreamSubscriber) ReplayTransform(payload []byte) ([]byte, error) {
+	requestID, ok := subscribeRequestID(payload)
+	if !ok {
+		return payload, nil
+	}
+
+	s.mu.Lock()
+	registration, found := s.registered[requestID]
+	s.mu.Unlock()
+
+	if !found {
+		// 이 타입으로 등록하지 않은 구독입니다. 재서명할 자격 증명이 없으므로
+		// 만료된 바이트를 보내느니 재전송을 건너뜁니다.
+		return nil, fmt.Errorf("계좌 스트림 구독 %q 는 UserDataStreamSubscriber 로 등록되지 않아 재연결 시 다시 서명할 수 없습니다", requestID)
+	}
+
+	return s.sign(requestID, registration.filter)
+}
+
+// sign 은 현재 (보정된) 서버 시각으로 서명한 구독 페이로드를 만듭니다.
+func (s *UserDataStreamSubscriber) sign(requestID string, filter *UserDataStreamFilter) ([]byte, error) {
+	return UserDataStreamSubscribePayload(
+		requestID,
+		s.client.ApiKey,
+		s.client.ApiSecretKey,
+		s.client.sg.timestamp(),
+		filter,
+	)
+}
+
+// subscribeRequestID 는 서명 구독 페이로드에서 id 를 꺼냅니다.
+// userDataStream.subscribe.signature 요청이 아니면 false 입니다.
+func subscribeRequestID(payload []byte) (string, bool) {
+	var req userDataStreamWire
+	if err := json.Unmarshal(payload, &req); err != nil {
+		return "", false
+	}
+	if req.Method != "userDataStream.subscribe.signature" || req.ID == "" {
+		return "", false
+	}
+
+	return req.ID, true
 }
 
 // quoteJSONString 은 문자열 하나를 JSON 리터럴로 만듭니다.

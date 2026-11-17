@@ -84,6 +84,14 @@ type BaseWsClient struct {
 	subscriptions   [][]byte
 	subscriptionSet map[string]struct{}
 
+	// replayTransform, when set, regenerates a stored subscription payload
+	// immediately before a replay writes it onto a replacement connection.
+	// Subscriptions that embed an expiry — the signed user-data-stream frame
+	// carries a timestamp validated against recvWindow — are useless if the
+	// original bytes are replayed verbatim after a reconnect. Atomic because
+	// SetReplayTransform may run while a replay is in flight.
+	replayTransform atomic.Pointer[func(payload []byte) ([]byte, error)]
+
 	newClientFunc       func(handler gws.Event, option *gws.ClientOption) (*gws.Conn, *http.Response, error)
 	writeMessageFunc    func(conn *gws.Conn, opcode gws.Opcode, payload []byte) error
 	clientOptionMutator func(*gws.ClientOption)
@@ -143,6 +151,34 @@ func WithClientOptionMutator(mutator func(*gws.ClientOption)) Option {
 	return func(c *BaseWsClient) {
 		c.clientOptionMutator = mutator
 	}
+}
+
+// WithReplayTransform sets a hook that regenerates each stored subscription
+// payload right before it is replayed onto a replacement connection. Use it
+// when a subscription carries state that expires, such as a signed timestamp:
+// replaying the original bytes would send an expired credential and the server
+// would reject the request while the client believed it was still subscribed.
+// A payload the hook rejects is skipped, and the error is reported through
+// WithErrorFunc.
+func WithReplayTransform(transform func(payload []byte) ([]byte, error)) Option {
+	return func(c *BaseWsClient) {
+		c.SetReplayTransform(transform)
+	}
+}
+
+// SetReplayTransform installs the replay hook after construction. It takes
+// effect on the next replay and is safe to call while the client is running.
+func (c *BaseWsClient) SetReplayTransform(transform func(payload []byte) ([]byte, error)) {
+	c.replayTransform.Store(&transform)
+}
+
+// currentReplayTransform 는 설정된 훅을 읽습니다. nil 이면 재전송은 원본 그대로입니다.
+func (c *BaseWsClient) currentReplayTransform() func([]byte) ([]byte, error) {
+	if h := c.replayTransform.Load(); h != nil {
+		return *h
+	}
+
+	return nil
 }
 
 func NewBaseWsClient(publicUrl string, options ...Option) *BaseWsClient {

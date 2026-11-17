@@ -67,6 +67,13 @@ func WithDebug(w io.Writer) Option {
 	}
 }
 
+// withClock 은 서명 타임스탬프의 기준 시계를 교체합니다. 테스트 전용입니다.
+func withClock(now func() time.Time) Option {
+	return func(c *Client) {
+		c.sg.now = now
+	}
+}
+
 // NewClient 는 Binance Spot 클라이언트를 생성합니다.
 // 공개(비서명) 엔드포인트만 쓸 때는 키를 비워두면 됩니다.
 func NewClient(apiKey, apiSecretKey string, opts ...Option) *Client {
