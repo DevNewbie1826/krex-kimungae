@@ -132,7 +132,7 @@ func validateNewOrder(req *NewOrderRequest) error {
 	if req.Type == "" {
 		return errMissing("type")
 	}
-	if err := validateOrderTypeParams(req); err != nil {
+	if err := validateOrderTypeFields(orderTypeFieldsOf(req)); err != nil {
 		return err
 	}
 	if req.IcebergQty != "" && req.TimeInForce != "GTC" {
@@ -143,10 +143,44 @@ func validateNewOrder(req *NewOrderRequest) error {
 	return nil
 }
 
-// validateOrderTypeParams 는 주문 유형별 필수 파라미터를 검사합니다.
-// (rest-api.md:2185-2191 의 표) 서버도 같은 규칙으로 거부하지만, 미리 알려주면
+// orderTypeFields 는 주문 유형별 필수 파라미터 검사에 필요한 필드만 모은 뷰입니다.
+// NewOrderRequest 와 CancelReplaceRequest 가 같은 필드를 같은 의미로 가지므로,
+// 두 경로가 하나의 규칙(validateOrderTypeFields)을 공유합니다.
+type orderTypeFields struct {
+	Type          string
+	TimeInForce   string
+	Quantity      string
+	QuoteOrderQty string
+	Price         string
+	StopPrice     string
+}
+
+func orderTypeFieldsOf(req *NewOrderRequest) orderTypeFields {
+	return orderTypeFields{
+		Type:          req.Type,
+		TimeInForce:   req.TimeInForce,
+		Quantity:      req.Quantity,
+		QuoteOrderQty: req.QuoteOrderQty,
+		Price:         req.Price,
+		StopPrice:     req.StopPrice,
+	}
+}
+
+func orderTypeFieldsOfCancelReplace(req *CancelReplaceRequest) orderTypeFields {
+	return orderTypeFields{
+		Type:          req.Type,
+		TimeInForce:   req.TimeInForce,
+		Quantity:      req.Quantity,
+		QuoteOrderQty: req.QuoteOrderQty,
+		Price:         req.Price,
+		StopPrice:     req.StopPrice,
+	}
+}
+
+// validateOrderTypeFields 는 주문 유형별 필수 파라미터를 검사합니다.
+// (rest-api.md:2185-2192 의 표) 서버도 같은 규칙으로 거부하지만, 미리 알려주면
 // 호출 측이 어떤 필드가 빠졌는지 바로 알 수 있습니다.
-func validateOrderTypeParams(req *NewOrderRequest) error {
+func validateOrderTypeFields(req orderTypeFields) error {
 	switch req.Type {
 	case OrderTypeLimit, OrderTypeStopLossLimit, OrderTypeTakeProfitLimit:
 		if req.TimeInForce == "" {
@@ -183,7 +217,7 @@ func validateOrderTypeParams(req *NewOrderRequest) error {
 }
 
 // requireQuantityAndPrice 는 quantity 와 price 가 모두 있는지 확인합니다.
-func requireQuantityAndPrice(req *NewOrderRequest) error {
+func requireQuantityAndPrice(req orderTypeFields) error {
 	if req.Quantity == "" {
 		return errMissing("quantity")
 	}
@@ -296,6 +330,10 @@ func validateCancelReplace(req *CancelReplaceRequest) error {
 	}
 	if req.CancelOrderID == 0 && req.CancelOrigClientOrderID == "" {
 		return errMissingOneOf("cancelOrderId", "cancelOrigClientOrderId")
+	}
+	// 새 주문도 /api/v3/order 와 같은 유형별 필수 파라미터 규칙을 따릅니다.
+	if err := validateOrderTypeFields(orderTypeFieldsOfCancelReplace(req)); err != nil {
+		return err
 	}
 	return nil
 }

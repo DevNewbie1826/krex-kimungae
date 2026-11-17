@@ -630,3 +630,85 @@ func TestValidateNewOrder_AcceptsDocumentedShapes(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateCancelReplace_AppliesPerTypeParams 는 cancelReplace 경로도
+// /api/v3/order 와 같은 유형별 필수 파라미터 규칙을 적용하는지 확인합니다.
+// 두 경로가 같은 규칙을 쓰지 않으면, cancelReplace 로만 주문하는 호출 측이
+// 서버 -1102/-1106 응답을 받을 때까지 파라미터 누락을 알 수 없습니다.
+func TestValidateCancelReplace_AppliesPerTypeParams(t *testing.T) {
+	base := func() *CancelReplaceRequest {
+		return &CancelReplaceRequest{
+			Symbol:            "BTCUSDT",
+			Side:              SideBuy,
+			Type:              OrderTypeLimit,
+			CancelReplaceMode: "STOP_ON_FAILURE",
+			CancelOrderID:     1,
+		}
+	}
+
+	missing := []struct {
+		name   string
+		mutate func(*CancelReplaceRequest)
+	}{
+		{"LIMIT without timeInForce", func(r *CancelReplaceRequest) {}},
+		{"LIMIT without price", func(r *CancelReplaceRequest) {
+			r.TimeInForce, r.Quantity = "GTC", "1"
+		}},
+		{"MARKET without quantity or quoteOrderQty", func(r *CancelReplaceRequest) {
+			r.Type = OrderTypeMarket
+		}},
+		{"STOP_LOSS without stopPrice", func(r *CancelReplaceRequest) {
+			r.Type, r.Quantity = OrderTypeStopLoss, "1"
+		}},
+		{"STOP_LOSS_LIMIT without stopPrice", func(r *CancelReplaceRequest) {
+			r.Type, r.TimeInForce, r.Quantity, r.Price = OrderTypeStopLossLimit, "GTC", "1", "100"
+		}},
+		{"TAKE_PROFIT_LIMIT without stopPrice", func(r *CancelReplaceRequest) {
+			r.Type, r.TimeInForce, r.Quantity, r.Price = OrderTypeTakeProfitLimit, "GTC", "1", "100"
+		}},
+	}
+
+	for _, tc := range missing {
+		t.Run(tc.name, func(t *testing.T) {
+			r := base()
+			tc.mutate(r)
+			if err := validateCancelReplace(r); err == nil {
+				t.Fatal("err = nil, want the missing mandatory parameter rejected locally")
+			}
+		})
+	}
+}
+
+// TestValidateCancelReplace_AcceptsDocumentedShapes 는 유효한 cancelReplace 요청이
+// 새 검증에 막히지 않는지 확인합니다.
+func TestValidateCancelReplace_AcceptsDocumentedShapes(t *testing.T) {
+	legal := []struct {
+		name string
+		req  *CancelReplaceRequest
+	}{
+		{"LIMIT", &CancelReplaceRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeLimit,
+			CancelReplaceMode: "STOP_ON_FAILURE", CancelOrderID: 1,
+			TimeInForce: "GTC", Quantity: "1", Price: "100"}},
+		{"MARKET with quoteOrderQty", &CancelReplaceRequest{
+			Symbol: "BTCUSDT", Side: SideBuy, Type: OrderTypeMarket,
+			CancelReplaceMode: "STOP_ON_FAILURE", CancelOrigClientOrderID: "abc",
+			QuoteOrderQty: "100"}},
+		{"STOP_LOSS with stopPrice", &CancelReplaceRequest{
+			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeStopLoss,
+			CancelReplaceMode: "ALLOW_FAILURE", CancelOrderID: 1,
+			Quantity: "1", StopPrice: "90"}},
+		{"TAKE_PROFIT_LIMIT with stopPrice", &CancelReplaceRequest{
+			Symbol: "BTCUSDT", Side: SideSell, Type: OrderTypeTakeProfitLimit,
+			CancelReplaceMode: "STOP_ON_FAILURE", CancelOrderID: 1,
+			TimeInForce: "GTC", Quantity: "1", Price: "110", StopPrice: "110"}},
+	}
+
+	for _, tc := range legal {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateCancelReplace(tc.req); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
