@@ -20,7 +20,6 @@ func TestMarketStreamNames(t *testing.T) {
 		{"partial depth 10", PartialDepthStream("BTCUSDT", 10), "btcusdt@depth10"},
 		{"diff depth default", DiffDepthStream("BTCUSDT", ""), "btcusdt@depth"},
 		{"diff depth 100ms", DiffDepthStream("BTCUSDT", "100ms"), "btcusdt@depth@100ms"},
-		{"all market tickers", AllMarketTickersStream, "!ticker@arr"},
 	}
 
 	for _, tt := range tests {
@@ -109,4 +108,29 @@ func indexOf(haystack, needle string) int {
 		}
 	}
 	return -1
+}
+
+// TestAllMarketTickersStream_UsesDocumentedNames 는 전체 시장 티커 스트림이
+// 문서에 있는 !ticker_<window>@arr 형식으로만 만들어지는지 확인합니다.
+// 문서에 없는 "!ticker@arr" 는 연결은 되지만 데이터가 오지 않습니다.
+func TestAllMarketTickersStream_UsesDocumentedNames(t *testing.T) {
+	for _, window := range []string{"1h", "4h", "1d"} {
+		t.Run(window, func(t *testing.T) {
+			got, err := AllMarketTickersStream(window)
+			if err != nil {
+				t.Fatalf("AllMarketTickersStream(%q): %v", window, err)
+			}
+			if want := "!ticker_" + window + "@arr"; got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
+
+	for _, bad := range []string{"", "1m", "1H", "24h", "!ticker@arr"} {
+		t.Run("reject "+bad, func(t *testing.T) {
+			if _, err := AllMarketTickersStream(bad); err == nil {
+				t.Fatalf("AllMarketTickersStream(%q) err = nil, want an error", bad)
+			}
+		})
+	}
 }

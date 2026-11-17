@@ -54,11 +54,22 @@ func DiffDepthStream(symbol, updateSpeed string) string {
 	return name + "@" + updateSpeed
 }
 
-// AllMarketTickersStream 은 전체 심볼 24시간 티커 스트림 이름입니다.
-const AllMarketTickersStream = "!ticker@arr"
-
 // AllMarketMiniTickersStream 은 전체 심볼 미니 티커 스트림 이름입니다.
+// (web-socket-streams.md:506 — 유일하게 문서화된, 창(window) 없는 배열 스트림)
 const AllMarketMiniTickersStream = "!miniTicker@arr"
+
+// AllMarketTickersStream 은 전체 심볼 롤링 윈도우 티커 스트림 이름을 만듭니다.
+// 문서화된 이름은 !ticker_<windowSize>@arr 이고 windowSize 는 1h, 4h, 1d 입니다.
+// (web-socket-streams.md:621) 창을 지정하지 않은 "!ticker@arr" 는 문서에 없고,
+// 실제로 연결은 되지만 데이터가 오지 않습니다.
+func AllMarketTickersStream(windowSize string) (string, error) {
+	switch windowSize {
+	case "1h", "4h", "1d":
+		return "!ticker_" + windowSize + "@arr", nil
+	}
+
+	return "", fmt.Errorf("지원하지 않는 windowSize 입니다: %q (1h, 4h, 1d 중 하나)", windowSize)
+}
 
 func streamName(symbol, suffix string) string {
 	return strings.ToLower(symbol) + "@" + suffix
