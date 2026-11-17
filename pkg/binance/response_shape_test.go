@@ -298,3 +298,64 @@ func TestGetWithdrawal_NotFoundIsTypedError(t *testing.T) {
 		t.Fatalf("err = %v, want errors.Is(err, ErrNotFound)", err)
 	}
 }
+
+// TestGetDepositChance_UnknownAssetIsTypedError 는 지원하지 않는 자산을 조회했을 때
+// 빈 구조체가 아니라 ErrNotFound 를 반환하는지 확인합니다.
+// 같은 패키지의 GetDeposit/GetWithdrawal 과 규약을 맞춥니다.
+func TestGetDepositChance_UnknownAssetIsTypedError(t *testing.T) {
+	const body = `[{"coin":"BTC","networkList":[{"network":"BTC","depositEnable":true}]}]`
+
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		return newResponse(http.StatusOK, body), nil
+	})
+
+	info, err := c.GetDepositChance(context.Background(), &GetDepositChanceRequest{Coin: "NOPE"})
+	if err == nil {
+		t.Fatalf("err = nil, want ErrNotFound (info=%+v)", info)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want errors.Is(err, ErrNotFound)", err)
+	}
+}
+
+// TestGetDepositChance_UnknownNetworkIsTypedError 는 자산은 있지만 지정한 네트워크가 없을 때
+// "입금 불가"로 오인되지 않도록 ErrNotFound 를 반환하는지 확인합니다.
+func TestGetDepositChance_UnknownNetworkIsTypedError(t *testing.T) {
+	const body = `[{"coin":"BTC","networkList":[{"network":"BTC","depositEnable":true}]}]`
+
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		return newResponse(http.StatusOK, body), nil
+	})
+
+	info, err := c.GetDepositChance(context.Background(), &GetDepositChanceRequest{Coin: "BTC", Network: "ETH"})
+	if err == nil {
+		t.Fatalf("err = nil, want ErrNotFound (info=%+v)", info)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want errors.Is(err, ErrNotFound)", err)
+	}
+}
+
+// TestGetDepositChance_FiltersToRequestedNetwork 는 네트워크를 지정하면 해당 네트워크만
+// 남고, 그 네트워크의 depositEnable 로 입금 가능 여부가 정해지는지 확인합니다.
+func TestGetDepositChance_FiltersToRequestedNetwork(t *testing.T) {
+	const body = `[{"coin":"BTC","networkList":[
+		{"network":"BTC","depositEnable":false},
+		{"network":"ETH","depositEnable":true}
+	]}]`
+
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		return newResponse(http.StatusOK, body), nil
+	})
+
+	info, err := c.GetDepositChance(context.Background(), &GetDepositChanceRequest{Coin: "BTC", Network: "ETH"})
+	if err != nil {
+		t.Fatalf("GetDepositChance: %v", err)
+	}
+	if len(info.Networks) != 1 || info.Networks[0].Network != "ETH" {
+		t.Fatalf("networks = %+v, want only ETH", info.Networks)
+	}
+	if !info.IsDepositPossible {
+		t.Fatalf("IsDepositPossible = false, want true (ETH depositEnable=true)")
+	}
+}

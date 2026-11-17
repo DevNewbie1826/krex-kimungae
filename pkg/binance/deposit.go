@@ -122,6 +122,7 @@ type AvailableDepositInformationResponse struct {
 }
 
 // GetDepositChance 는 자산의 입금 가능 정보를 조회합니다. (GET /sapi/v1/capital/config/getall)
+// 자산이 없거나, Network 를 지정했는데 그 네트워크가 없으면 ErrNotFound 를 반환합니다.
 func (c *Client) GetDepositChance(ctx context.Context, req *GetDepositChanceRequest) (*AvailableDepositInformationResponse, error) {
 	if req == nil || req.Coin == "" {
 		return nil, errMissing("coin")
@@ -148,10 +149,15 @@ func (c *Client) GetDepositChance(ctx context.Context, req *GetDepositChanceRequ
 			}
 		}
 
+		// 네트워크를 지정했는데 그 네트워크가 없으면 "입금 불가"가 아니라 "그런 네트워크 없음"입니다.
+		if req.Network != "" && len(res.Networks) == 0 {
+			return nil, errNotFoundf("자산 %s 에 네트워크 %s 가 없습니다", req.Coin, req.Network)
+		}
+
 		return res, nil
 	}
 
-	return &AvailableDepositInformationResponse{Coin: req.Coin}, nil
+	return nil, errNotFoundf("지원하지 않는 자산입니다 (coin=%s)", req.Coin)
 }
 
 // DepositAddress 는 입금 주소입니다. (GET /sapi/v1/capital/deposit/address)
