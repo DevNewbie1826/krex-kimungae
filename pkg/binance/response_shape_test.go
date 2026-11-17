@@ -359,3 +359,56 @@ func TestGetDepositChance_FiltersToRequestedNetwork(t *testing.T) {
 		t.Fatalf("IsDepositPossible = false, want true (ETH depositEnable=true)")
 	}
 }
+
+// TestGetOrderChance_UnlistedSymbolIsTypedError 는 상장되지 않은 심볼에서
+// 0 값 거래 규칙을 nil 에러로 돌려주지 않는지 확인합니다.
+// 0 값 Rules 는 tickSize="" 인 주문을 만들어 서버에서 거부됩니다.
+func TestGetOrderChance_UnlistedSymbolIsTypedError(t *testing.T) {
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Path, "commission") {
+			return newResponse(http.StatusOK,
+				`{"symbol":"NOPE","standardCommission":{"maker":"0.002","taker":"0.003"},"taxCommission":{},"discount":{}}`), nil
+		}
+		return newResponse(http.StatusOK,
+			`{"timezone":"UTC","serverTime":1,"rateLimits":[],"exchangeFilters":[],"symbols":[]}`), nil
+	})
+
+	chance, err := c.GetOrderChance(context.Background(), &GetOrderChanceRequest{Symbol: "NOPE"})
+	if err == nil {
+		t.Fatalf("err = nil, want ErrNotFound (chance=%+v)", chance)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want errors.Is(err, ErrNotFound)", err)
+	}
+}
+
+// TestGetOrderChance_CombinesCommissionAndRules 는 두 엔드포인트를 합쳐
+// 수수료율과 거래 규칙을 모두 채우는지 확인합니다.
+func TestGetOrderChance_CombinesCommissionAndRules(t *testing.T) {
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Path, "commission") {
+			return newResponse(http.StatusOK,
+				`{"symbol":"BTCUSDT","standardCommission":{"maker":"0.001","taker":"0.002","buyer":"0.001","seller":"0.0015"},"taxCommission":{},"discount":{}}`), nil
+		}
+		return newResponse(http.StatusOK, `{"timezone":"UTC","serverTime":1,"rateLimits":[],"exchangeFilters":[],"symbols":[
+			{"symbol":"BTCUSDT","status":"TRADING","baseAsset":"BTC","quoteAsset":"USDT","filters":[
+				{"filterType":"PRICE_FILTER","tickSize":"0.01000000"},
+				{"filterType":"LOT_SIZE","stepSize":"0.00001000"},
+				{"filterType":"NOTIONAL","minNotional":"5.00000000"}
+			]}
+		]}`), nil
+	})
+
+	chance, err := c.GetOrderChance(context.Background(), &GetOrderChanceRequest{Symbol: "BTCUSDT"})
+	if err != nil {
+		t.Fatalf("GetOrderChance: %v", err)
+	}
+	if chance.MakerFee != "0.001" || chance.TakerFee != "0.002" ||
+		chance.BuyerFee != "0.001" || chance.SellerFee != "0.0015" {
+		t.Fatalf("fees = %+v", chance)
+	}
+	if chance.Rules.TickSize != "0.01000000" || chance.Rules.StepSize != "0.00001000" ||
+		chance.Rules.MinNotional != "5.00000000" {
+		t.Fatalf("rules = %+v", chance.Rules)
+	}
+}

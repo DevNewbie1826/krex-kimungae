@@ -56,6 +56,7 @@ type OrderChance struct {
 
 // GetOrderChance 는 심볼의 주문 가능 정보(수수료율 + 주문 규칙)를 조회합니다.
 // 내부적으로 /api/v3/account/commission(가중치 20) + /api/v3/exchangeInfo(가중치 20) 를 호출합니다.
+// 상장되지 않은 심볼이면 ErrNotFound 를 반환합니다.
 func (c *Client) GetOrderChance(ctx context.Context, req *GetOrderChanceRequest) (*OrderChance, error) {
 	if req == nil || req.Symbol == "" {
 		return nil, errMissing("symbol")
@@ -71,18 +72,20 @@ func (c *Client) GetOrderChance(ctx context.Context, req *GetOrderChanceRequest)
 		return nil, err
 	}
 
-	chance := &OrderChance{
+	// 심볼이 상장돼 있지 않으면 수수료만 있고 거래 규칙이 없는 상태가 됩니다.
+	// 0 값 Rules 를 nil 에러로 돌려주면 호출 측이 tickSize="" 로 주문을 만들어 서버에서 거부됩니다.
+	if len(rules) == 0 {
+		return nil, errNotFoundf("심볼 %s 의 거래 규칙이 없습니다", req.Symbol)
+	}
+
+	return &OrderChance{
 		Symbol:    req.Symbol,
 		MakerFee:  commission.StandardCommission.Maker,
 		TakerFee:  commission.StandardCommission.Taker,
 		BuyerFee:  commission.StandardCommission.Buyer,
 		SellerFee: commission.StandardCommission.Seller,
-	}
-	if len(rules) > 0 {
-		chance.Rules = rules[0]
-	}
-
-	return chance, nil
+		Rules:     rules[0],
+	}, nil
 }
 
 // GetOrderRequest 는 개별 주문 조회 요청입니다.
