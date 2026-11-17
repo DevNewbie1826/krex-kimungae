@@ -135,11 +135,6 @@ func validateNewOrder(req *NewOrderRequest) error {
 	if err := validateOrderTypeFields(orderTypeFieldsOf(req)); err != nil {
 		return err
 	}
-	if req.IcebergQty != "" && req.TimeInForce != "GTC" {
-		// 문서: icebergQty 를 쓰는 주문은 timeInForce 가 GTC 여야 합니다.
-		return fmt.Errorf("icebergQty 를 사용하려면 timeInForce 가 GTC 여야 합니다 (현재 %q)", req.TimeInForce)
-	}
-
 	return nil
 }
 
@@ -153,6 +148,7 @@ type orderTypeFields struct {
 	QuoteOrderQty string
 	Price         string
 	StopPrice     string
+	IcebergQty    string
 }
 
 func orderTypeFieldsOf(req *NewOrderRequest) orderTypeFields {
@@ -163,6 +159,7 @@ func orderTypeFieldsOf(req *NewOrderRequest) orderTypeFields {
 		QuoteOrderQty: req.QuoteOrderQty,
 		Price:         req.Price,
 		StopPrice:     req.StopPrice,
+		IcebergQty:    req.IcebergQty,
 	}
 }
 
@@ -174,6 +171,7 @@ func orderTypeFieldsOfCancelReplace(req *CancelReplaceRequest) orderTypeFields {
 		QuoteOrderQty: req.QuoteOrderQty,
 		Price:         req.Price,
 		StopPrice:     req.StopPrice,
+		IcebergQty:    req.IcebergQty,
 	}
 }
 
@@ -211,6 +209,11 @@ func validateOrderTypeFields(req orderTypeFields) error {
 		if req.StopPrice == "" {
 			return errMissing("stopPrice")
 		}
+	}
+
+	// 문서: icebergQty 를 쓰는 주문은 timeInForce 가 GTC 여야 합니다. (rest-api.md:2206)
+	if req.IcebergQty != "" && req.TimeInForce != TimeInForceGTC {
+		return fmt.Errorf("icebergQty 를 사용하려면 timeInForce 가 GTC 여야 합니다 (현재 %q)", req.TimeInForce)
 	}
 
 	return nil

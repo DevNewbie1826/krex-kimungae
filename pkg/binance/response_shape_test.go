@@ -666,6 +666,11 @@ func TestValidateCancelReplace_AppliesPerTypeParams(t *testing.T) {
 		{"TAKE_PROFIT_LIMIT without stopPrice", func(r *CancelReplaceRequest) {
 			r.Type, r.TimeInForce, r.Quantity, r.Price = OrderTypeTakeProfitLimit, "GTC", "1", "100"
 		}},
+		// cancelReplaceQuery 는 icebergQty 를 전송하므로 /api/v3/order 와 같은 GTC 규칙이 필요합니다.
+		{"icebergQty without GTC", func(r *CancelReplaceRequest) {
+			r.TimeInForce, r.Quantity, r.Price = "IOC", "1", "100"
+			r.IcebergQty = "0.5"
+		}},
 	}
 
 	for _, tc := range missing {

@@ -216,6 +216,7 @@ import (
 	"os"
 
 	"github.com/DevNewbie1826/krex/pkg/binance"
+	"github.com/DevNewbie1826/krex/pkg/ws"
 )
 
 func main() {
@@ -294,7 +295,8 @@ if _, err := client.SyncTime(ctx); err != nil {
 wsClient := binance.NewUserDataStreamClient(
 	ws.WithHandlerFunc(func(ev *ws.WrappedEvent) {
 		// ev.Buffer는 핸들러 반환 후 풀에 반환됩니다. 보관하려면 복사하세요.
-		handle(ev.Buffer.Bytes())
+		data := append([]byte(nil), ev.Buffer.Bytes()...)
+		_ = data // 여기서 실제 처리 (예: JSON 디코딩)
 	}),
 )
 defer wsClient.Disconnect()
