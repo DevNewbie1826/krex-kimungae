@@ -412,3 +412,44 @@ func TestGetOrderChance_CombinesCommissionAndRules(t *testing.T) {
 		t.Fatalf("rules = %+v", chance.Rules)
 	}
 }
+
+// TestGetDeposit_ReturnsTheTxIDRequested 는 txId 를 지정했을 때 응답 순서와 무관하게
+// 그 txId 의 항목을 반환하는지 확인합니다. SAPI 입금 엔드포인트는 공개 문서에 없어
+// 정렬 규약을 보장할 수 없으므로 첫 항목을 그대로 쓰면 안 됩니다.
+func TestGetDeposit_ReturnsTheTxIDRequested(t *testing.T) {
+	// 서버가 다른 txId 를 앞에 두고 응답하는 상황을 재현합니다.
+	const body = `[
+		{"coin":"BTC","txId":"other-tx","amount":"1.0","network":"BTC","status":1,"insertTime":200},
+		{"coin":"BTC","txId":"wanted-tx","amount":"0.5","network":"BTC","status":1,"insertTime":100}
+	]`
+
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		return newResponse(http.StatusOK, body), nil
+	})
+
+	dep, err := c.GetDeposit(context.Background(), &GetDepositRequest{Coin: "BTC", TxID: "wanted-tx"})
+	if err != nil {
+		t.Fatalf("GetDeposit: %v", err)
+	}
+	if dep.TxID != "wanted-tx" {
+		t.Fatalf("TxID = %q, want wanted-tx (returned the first row instead of the requested one)", dep.TxID)
+	}
+}
+
+// TestGetDeposit_TxIDAbsentFromResponseIsTypedError 는 txId 를 지정했는데 응답에
+// 그 txId 가 없을 때 엉뚱한 항목을 성공으로 돌려주지 않는지 확인합니다.
+func TestGetDeposit_TxIDAbsentFromResponseIsTypedError(t *testing.T) {
+	const body = `[{"coin":"BTC","txId":"other-tx","amount":"1.0","network":"BTC","status":1,"insertTime":200}]`
+
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		return newResponse(http.StatusOK, body), nil
+	})
+
+	dep, err := c.GetDeposit(context.Background(), &GetDepositRequest{Coin: "BTC", TxID: "wanted-tx"})
+	if err == nil {
+		t.Fatalf("err = nil, want ErrNotFound (got dep=%+v)", dep)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want errors.Is(err, ErrNotFound)", err)
+	}
+}

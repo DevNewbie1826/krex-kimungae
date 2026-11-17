@@ -323,5 +323,16 @@ func (c *Client) GetDeposit(ctx context.Context, req *GetDepositRequest) (*Depos
 		return nil, errNotFoundf("입금 내역이 없습니다 (coin=%s, txId=%s)", req.Coin, req.TxID)
 	}
 
+	// txId 를 지정했다면 서버가 필터링해 주더라도 응답 순서를 신뢰하지 않고 직접 확인합니다.
+	// (SAPI 입금 엔드포인트는 공개 문서에 없어 정렬 규약을 보장할 수 없습니다.)
+	if req.TxID != "" {
+		for i := range deposits {
+			if deposits[i].TxID == req.TxID {
+				return &deposits[i], nil
+			}
+		}
+		return nil, errNotFoundf("해당 txId 의 입금 내역이 없습니다 (coin=%s, txId=%s)", req.Coin, req.TxID)
+	}
+
 	return &deposits[0], nil
 }
