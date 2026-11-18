@@ -158,6 +158,35 @@ func main() {
 	})
 	time.Sleep(100 * time.Millisecond)
 
+	// 선물(fapi)은 별도 클라이언트를 씁니다. 공개 엔드포인트라 키가 필요 없습니다.
+	futuresClient := binance.NewFuturesClient("", "")
+
+	testAPI("Futures GetExchangeInfo", func() error {
+		info, err := futuresClient.GetExchangeInfo(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("   ✅ 선물 심볼: %d개 (자산 %d개, %s)\n", len(info.Symbols), len(info.Assets), info.FuturesType)
+		return nil
+	})
+	time.Sleep(100 * time.Millisecond)
+
+	testAPI("Futures ListPerpetuals", func() error {
+		perpetuals, err := futuresClient.ListPerpetuals(ctx)
+		if err != nil {
+			return err
+		}
+		trading := 0
+		for _, p := range perpetuals {
+			if p.Status == binance.FuturesStatusTrading {
+				trading++
+			}
+		}
+		fmt.Printf("   ✅ 무기한 선물: %d개 (거래 중 %d개)\n", len(perpetuals), trading)
+		return nil
+	})
+	time.Sleep(100 * time.Millisecond)
+
 	testAPI("ListTickers", func() error {
 		tickers, err := client.ListTickers(ctx, &binance.ListTickersRequest{Symbols: []string{testSymbol, "ETHUSDT"}})
 		if err != nil {

@@ -20,6 +20,7 @@
 │   ├── verify_upbit/
 │   ├── verify_bithumb/
 │   ├── verify_binance/
+│   ├── markets/            # 업비트 현물 × 바이낸스 선물 공동상장 조회
 │   └── soak_ws/            # WebSocket soak 테스트 러너
 ├── auth_check/             # 실호출 인증·서명 검증 러너
 ├── pkg/
@@ -245,6 +246,54 @@ func main() {
 }
 ```
 
+`binance.NewFuturesClient`는 USDⓈ-M 선물(`fapi.binance.com`) 전용 클라이언트입니다. 스팟 `Client`와 타입이 분리되어 있어 스팟 경로를 선물 엔드포인트로 잘못 호출할 수 없고, 서명기와 에러 디코더는 스팟과 공유합니다.
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"github.com/DevNewbie1826/krex/pkg/binance"
+)
+
+func main() {
+	ctx := context.Background()
+	client := binance.NewFuturesClient(
+		os.Getenv("BINANCE_API_KEY"),
+		os.Getenv("BINANCE_SECRET_KEY"),
+	)
+
+	// 선물 거래 규칙·심볼 전체 조회 (GET /fapi/v1/exchangeInfo, 가중치 1)
+	info, err := client.GetExchangeInfo(ctx)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("선물 심볼 %d개, 증거금 자산 %d개\n", len(info.Symbols), len(info.Assets))
+
+	// 무기한 선물만 추리기 (분기물 CURRENT_QUARTER/NEXT_QUARTER 제외)
+	perpetuals, err := client.ListPerpetuals(ctx)
+	if err != nil {
+		panic(err)
+	}
+	for _, p := range perpetuals {
+		if p.Symbol != "BTCUSDT" {
+			continue
+		}
+		fmt.Printf("%s: %s/%s %s (margin=%s)\n", p.Symbol, p.BaseAsset, p.QuoteAsset, p.ContractType, p.MarginAsset)
+		for _, f := range p.Filters {
+			if f.FilterType == "PRICE_FILTER" {
+				fmt.Printf("tickSize=%s\n", f.TickSize)
+			}
+		}
+	}
+}
+```
+
+`fapi`의 `exchangeInfo`는 `symbol`/`symbols`/`contractType` 같은 필터 파라미터를 무시하고 항상 전체 심볼을 반환하므로, 클라이언트는 파라미터 없이 호출하고 필터링은 호출 측에서 합니다. 선물 필터는 스팟과 이름이 다릅니다: 최소 주문 금액은 `NOTIONAL`이 아니라 `MIN_NOTIONAL`의 `notional` 필드이고, 호가 상·하한은 `PERCENT_PRICE`의 `multiplierUp`/`multiplierDown` 배수로 제한됩니다. 서명 요청 전에는 `client.SyncTime(ctx)`로 오프셋을 보정하세요(`GET /fapi/v1/time`).
+
 주문은 Upbit과 동일하게 `ord_type` 대신 `Type`/`TimeInForce`를 씁니다.
 
 ```go
@@ -260,6 +309,26 @@ res, err := client.NewOrder(ctx, &binance.NewOrderRequest{
 
 `TestOrder`는 실제 주문 없이 서명/파라미터 검증만 수행합니다(`POST /api/v3/order/test`).
 주문과 출금은 라이브러리가 자동 재시도하지 않습니다.
+
+#### 공동상장 마켓 조회 (`cmd/markets`)
+
+업비트 현물(`GET /v1/market/all`)과 바이낸스 USDⓈ-M 무기한 선물(`GET /fapi/v1/exchangeInfo`)을 각각 조회해 기초자산 기준 공동상장 목록을 출력합니다. 두 엔드포인트 모두 공개 API라 키 없이 실행됩니다. `-interval`을 주면 그 주기로 반복 갱신합니다.
+
+```bash
+go run ./cmd/markets              # 한 번 조회
+go run ./cmd/markets -interval 1h # 1시간마다 갱신 (Ctrl+C 종료)
+```
+
+```text
+업비트 페어: 879개 (기초자산 361개)
+바이낸스 USDⓈ-M 무기한(거래 중): 804개
+공동상장 기초자산: 261개
+  0G         0GUSDT         KRW-0G
+  1INCH      1INCHUSDT      KRW-1INCH
+  ...
+```
+
+기초자산당 한 줄만 출력하며, 바이낸스 계약은 `USDT` > `USDC` 순, 업비트 마켓은 `KRW` > `USDT` > `BTC` 순으로 고릅니다. 분기물(`CURRENT_QUARTER`/`NEXT_QUARTER`)과 거래 중이 아닌 심볼(`SETTLING` 등)은 제외합니다. 업비트에는 선물 마켓이 없으므로 업비트 쪽은 현물 페어가 기준입니다.
 
 #### WebSocket
 
