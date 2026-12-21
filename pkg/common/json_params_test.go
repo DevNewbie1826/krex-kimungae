@@ -120,9 +120,11 @@ func TestStructToMap_NullAndErrors(t *testing.T) {
 	})
 	t.Run("unmarshal", func(t *testing.T) {
 		got, err := StructToMap(1)
-		var syntax *json.SyntaxError
-		if got != nil || !errors.As(err, &syntax) || err.Error() != "expected { character for map value" {
-			t.Fatalf("unmarshal: got=%#v err=%v (%T)", got, err, err)
+		// 에러의 구체 타입과 문구는 JSON 라이브러리가 정합니다. 여기서
+		// 고정하면 의존성을 올릴 때마다 깨지는데, StructToMap 의 계약은
+		// "map 이 아니면 nil 과 에러를 돌려준다" 입니다.
+		if got != nil || err == nil {
+			t.Fatalf("unmarshal: got=%#v err=%v", got, err)
 		}
 	})
 }
