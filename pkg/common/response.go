@@ -80,6 +80,19 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 			}
 			matched, decodeErr := p.ErrorDecoder(bodyReader, res.StatusCode)
 			if matched {
+				// ## 5xx 인데 본문이 거래소 에러 JSON 인 경우
+				//
+				// 그대로 돌려주면 상태 코드가 사라지고 "API 에러: … (코드: X)"
+				// 만 남습니다. 그러면 isUnknownOutcome 이 5xx 를 못 보고
+				// **확실한 거부**로 분류해, 요청이 실제로 접수됐을 수 있는
+				// 주문을 재시도합니다(7차 리뷰 F4).
+				//
+				// 상태 코드가 5xx 라는 사실 자체가 "체결 여부 불명" 의
+				// 근거이므로 문구에 남깁니다. 4xx 는 거래소가 명확히
+				// 거부한 것이라 그대로 둡니다.
+				if res.StatusCode >= 500 {
+					return fmt.Errorf("API 요청 실패 (상태 코드 %d): %w", res.StatusCode, decodeErr)
+				}
 				return decodeErr
 			}
 		}

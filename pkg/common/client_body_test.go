@@ -2,8 +2,11 @@ package common
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -111,5 +114,41 @@ func TestDoBody_ReturnsSerializationError(t *testing.T) {
 	}
 	if transportCalled {
 		t.Fatal("expected transport not to be called")
+	}
+}
+
+// TestDo_JSONBodied5xxKeepsStatusCode 는 본문이 에러 JSON 인 5xx 에서도
+// 상태 코드를 보존하는지 봅니다.
+//
+// 보존하지 않으면 호출자는 "거래소가 명확히 거부했다" 와 "요청이 접수됐을
+// 수 있다" 를 구분할 수 없습니다. 주문 경로는 이 구분으로 재시도 여부를
+// 정하므로, 5xx 를 확실한 거부로 오분류하면 이중 주문이 나갑니다.
+func TestDo_JSONBodied5xxKeepsStatusCode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"code":-1000,"msg":"internal error"}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "", "", "", nil, func(r io.Reader, status int) (bool, error) {
+		var e struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+		}
+		if err := json.NewDecoder(r).Decode(&e); err != nil {
+			return false, nil
+		}
+		if e.Code != 0 || e.Msg != "" {
+			return true, errors.New(e.Msg)
+		}
+		return false, nil
+	})
+	var out map[string]any
+	err := c.DoQuery(context.Background(), http.MethodGet, false, "/x", nil, &out)
+	if err == nil {
+		t.Fatal("5xx 인데 에러가 없습니다")
+	}
+	if !strings.Contains(err.Error(), "503") {
+		t.Fatalf("상태 코드가 사라졌습니다: %v", err)
 	}
 }
