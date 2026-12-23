@@ -2,6 +2,7 @@ package binance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -58,7 +59,9 @@ type FuturesNewOrderRequest struct {
 //
 // AvgPrice 와 CumQuote 는 시장가 체결의 실제 평균 단가를 알려주므로,
 // "체결됐다"의 판정은 Status == FILLED 와 ExecutedQty 로 하고,
-// 실제 체결 단가는 AvgPrice 로 기록합니다.
+// 실제 체결 단가는 AvgPrice 로 기록합니다. 시장가 FILLED 주문의 후속
+// 재조회가 실패하거나 빈 avgPrice 를 받으면 AvgPriceLookupError 에 원인이
+// 담기며, 주문 결과 자체는 유효합니다.
 type FuturesOrder struct {
 	OrderID       int64  `json:"orderId"`
 	ClientOrderID string `json:"clientOrderId"`
@@ -76,6 +79,13 @@ type FuturesOrder struct {
 	TimeInForce   string `json:"timeInForce"`
 	WorkingType   string `json:"workingType"`
 	UpdateTime    int64  `json:"updateTime"`
+
+	// AvgPriceLookupError 는 시장가 FILLED 주문의 체결 평균 단가를 주문 직후
+	// 한 번 재조회했을 때, 그 조회가 실패했거나 응답의 avgPrice 가 비어 있었던
+	// 원인을 담습니다. 재조회가 필요 없었거나 성공하면 nil 입니다.
+	// 주문 자체는 이미 접수·체결된 것이므로 NewOrder 는 이 값을 error 로
+	// 반환하지 않습니다. nil이 아니어도 주문은 접수된 것입니다. 다시 주문하지 말고 GetOrder로 체결가를 확인하세요
+	AvgPriceLookupError error `json:"-"`
 }
 
 // IsFilled 는 주문이 전량 체결됐는지 확인합니다.
@@ -85,6 +95,15 @@ func (o FuturesOrder) IsFilled() bool { return o.Status == OrderStatusFilled }
 //
 // fapi 는 스팟과 달리 파라미터를 **쿼리 문자열**로 받습니다(본문 아님).
 // 서명도 그 쿼리 문자열을 대상으로 하므로 DoQuery 경로를 씁니다.
+//
+// 시장가 주문의 즉시 응답은 avgPrice/cumQuote 를 비워서 돌려줄 수 있습니다.
+// 주문 ID 가 있고 Status 가 FILLED 이며 AvgPrice 가 비어 있으면 호출자의 ctx 로
+// GET /fapi/v1/order 를 한 번 재조회해 실제 평균 단가를 채웁니다. 이 재조회가
+// 실패하거나 응답의 avgPrice 가 비어 있으면 주문 결과(OrderID/Status/ExecutedQty
+// 등)는 받은 그대로 두고 원인만 FuturesOrder.AvgPriceLookupError 에 담아
+// 반환합니다. 주문은 이미 접수·체결된 것이므로 이때도 error 는 nil 이며,
+// 호출자는 주문 실패로 취급하거나 다시 주문하지 말고 AvgPriceLookupError 로
+// 재조회 실패를 확인한 뒤 GetOrder 로 체결가를 다시 확인해야 합니다.
 func (c *FuturesClient) NewOrder(ctx context.Context, req *FuturesNewOrderRequest) (*FuturesOrder, error) {
 	if err := validateFuturesNewOrder(req); err != nil {
 		return nil, err
@@ -98,9 +117,16 @@ func (c *FuturesClient) NewOrder(ctx context.Context, req *FuturesNewOrderReques
 	// 시장가 주문의 즉시 응답은 avgPrice/cumQuote 를 비워서 돌려줍니다.
 	// RESULT 를 요청해도 마찬가지입니다 (실측 확인). 그대로 넘기면 호출자가
 	// 체결 단가를 0 으로 읽어 손익을 진입가 전액만큼 부풀립니다.
-	// 주문 ID 가 있으므로 한 번 재조회해 실제 평균 단가를 채웁니다.
-	if result.OrderID != 0 && result.AvgPrice == "" && result.Status == "FILLED" {
-		if filled, err := c.GetOrder(ctx, result.Symbol, result.OrderID, ""); err == nil && filled.AvgPrice != "" {
+	// 주문 ID 가 있으므로 호출자의 ctx 로 한 번 재조회해 실제 평균 단가를
+	// 채우고, 조회 실패나 빈 avgPrice 는 주문 결과를 유지한 채
+	// AvgPriceLookupError 에 원인만 남깁니다.
+	if result.OrderID != 0 && result.AvgPrice == "" && result.Status == OrderStatusFilled {
+		filled, err := c.GetOrder(ctx, result.Symbol, result.OrderID, "")
+		if err != nil {
+			result.AvgPriceLookupError = fmt.Errorf("체결 평균 단가 재조회 실패: %w", err)
+		} else if filled.AvgPrice == "" {
+			result.AvgPriceLookupError = errors.New("체결 평균 단가를 재조회했지만 avgPrice가 비어 있습니다")
+		} else {
 			result.AvgPrice = filled.AvgPrice
 			if result.CumQuote == "" {
 				result.CumQuote = filled.CumQuote
