@@ -44,6 +44,8 @@ func (c *BaseWsClient) Subscribe(payload []byte) error {
 	return nil
 }
 
+// Unsubscribe removes the remembered subscription and reports whether it was
+// present. A frame already being sent or already queued may still go out.
 func (c *BaseWsClient) Unsubscribe(payload []byte) bool {
 	return c.forgetSubscription(payload)
 }
@@ -133,6 +135,9 @@ func (c *BaseWsClient) replaySubscriptionsWithOutcome() (replayOutcome, []error,
 			outcome.rejected++
 			continue
 		}
+		if !c.isSubscriptionActive(stored) {
+			continue
+		}
 		if err := c.enqueueSend(gws.OpcodeText, payload); err != nil {
 			return outcome, transformErrs, err
 		}
@@ -141,6 +146,17 @@ func (c *BaseWsClient) replaySubscriptionsWithOutcome() (replayOutcome, []error,
 		return outcome, transformErrs, replayAllRejectedError(outcome)
 	}
 	return outcome, transformErrs, nil
+}
+
+// isSubscriptionActive reports whether payload is still remembered for replay.
+// Callers check it after the replay transform so a subscription unsubscribed
+// during the transform is skipped instead of sent.
+func (c *BaseWsClient) isSubscriptionActive(payload []byte) bool {
+	c.subscriptionMu.Lock()
+	defer c.subscriptionMu.Unlock()
+
+	_, active := c.subscriptionSet[string(payload)]
+	return active
 }
 
 // transformReplayPayload runs the configured replay hook and reports whether

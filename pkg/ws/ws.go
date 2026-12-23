@@ -84,6 +84,9 @@ type BaseWsClient struct {
 	randFloat64      func() float64
 	reconnectSignal  chan struct{}
 
+	// subscriptionMu guards the remembered subscription list and set. It is a
+	// leaf lock: no other lock is acquired while it is held, and network
+	// writes never run under it.
 	subscriptionMu  sync.Mutex
 	subscriptions   [][]byte
 	subscriptionSet map[string]struct{}
