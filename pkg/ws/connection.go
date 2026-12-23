@@ -77,9 +77,8 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) (uint64, t
 
 	deadline, hasDeadline := contextDeadline(ctx)
 	if hasDeadline {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return 0, time.Time{}, context.DeadlineExceeded
+		if err := connectContextError(ctx, deadline, true); err != nil {
+			return 0, time.Time{}, err
 		}
 	}
 
@@ -109,17 +108,41 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) (uint64, t
 		c.clientOptionMutator(clientOption)
 	}
 
+	var (
+		cancelWatcher *connectCancelWatcher
+		deadlineState *deadlineConnState
+	)
+	if ctx != nil && ctx.Done() != nil {
+		cancelWatcher = newConnectCancelWatcher(ctx)
+		defer cancelWatcher.stopWatching()
+	}
 	if hasDeadline {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		if err := connectContextError(ctx, deadline, true); err != nil {
+			return 0, time.Time{}, err
+		}
+		deadlineState = applyDeadlineBoundOption(clientOption, deadline, ctx, cancelWatcher)
+		if deadlineState == nil {
+			if err := connectContextError(ctx, deadline, true); err != nil {
+				return 0, time.Time{}, err
+			}
 			return 0, time.Time{}, context.DeadlineExceeded
 		}
-		applyDeadlineBoundOption(clientOption, remaining)
+	} else if cancelWatcher != nil {
+		applyCancelableOption(clientOption, ctx, cancelWatcher)
 	}
 
 	conn, _, err := newClient(&eventWrapper{c: c}, clientOption)
+	if cancelWatcher != nil {
+		cancelWatcher.stopWatching()
+	}
+	if deadlineState != nil {
+		deadlineState.disable()
+	}
 
 	if err != nil {
+		if ctxErr := connectContextError(ctx, deadline, hasDeadline); ctxErr != nil {
+			err = ctxErr
+		}
 		reportErr = err
 		return 0, time.Time{}, err
 	}
@@ -131,7 +154,8 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) (uint64, t
 	c.replayMu.Lock()
 	c.sendMu.Lock()
 	c.stateMu.Lock()
-	if c.ctx.Err() != nil || (ctx != nil && ctx.Err() != nil) || c.connGen.Load() != gen {
+	ctxErr := connectContextError(ctx, deadline, hasDeadline)
+	if c.ctx.Err() != nil || ctxErr != nil || c.connGen.Load() != gen {
 		c.stateMu.Unlock()
 		c.sendMu.Unlock()
 		c.replayMu.Unlock()
@@ -139,8 +163,8 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) (uint64, t
 		if c.ctx.Err() != nil {
 			return 0, time.Time{}, c.ctx.Err()
 		}
-		if ctx != nil && ctx.Err() != nil {
-			return 0, time.Time{}, ctx.Err()
+		if ctxErr != nil {
+			return 0, time.Time{}, ctxErr
 		}
 		return 0, time.Time{}, ErrClosed
 	}
