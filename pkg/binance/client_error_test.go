@@ -3,10 +3,13 @@ package binance
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	"github.com/DevNewbie1826/krex/pkg/common"
 )
 
 func TestDecodeError_BinanceFormats(t *testing.T) {
@@ -50,9 +53,52 @@ func TestDecodeError_BinanceFormats(t *testing.T) {
 }
 
 func TestDecodeError_ReaderFailure(t *testing.T) {
-	matched, err := decodeError(iotest.ErrReader(errors.New("boom")), http.StatusBadRequest)
-	if matched || err != nil {
-		t.Fatalf("matched=%v err=%v, want false/nil", matched, err)
+	readErr := errors.New("boom")
+	matched, err := decodeError(iotest.ErrReader(readErr), http.StatusBadRequest)
+	if matched {
+		t.Fatalf("matched = true, want false")
+	}
+	if err == nil {
+		t.Fatal("err = nil, want wrapped read failure")
+	}
+	if !errors.Is(err, readErr) {
+		t.Fatalf("err = %v, want wrapping %v", err, readErr)
+	}
+}
+
+// TestDecodeError_ReaderFailureReachesHTTPError 는 오류 응답 본문을 읽다 실패했을 때
+// 원인 오류가 HTTPError.Err 로 보존되고 기존 상태 코드 문구는 유지되는지 확인합니다.
+func TestDecodeError_ReaderFailureReachesHTTPError(t *testing.T) {
+	// Given
+	readErr := errors.New("body read failed")
+	c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		res := newResponse(http.StatusBadGateway, "")
+		res.Body = io.NopCloser(iotest.ErrReader(readErr))
+		return res, nil
+	})
+
+	// When
+	_, err := c.ListPrices(context.Background(), &ListTickersRequest{Symbol: "BTCUSDT"})
+
+	// Then
+	if err == nil {
+		t.Fatal("에러가 반환되어야 합니다")
+	}
+	if err.Error() != "API 요청 실패 (상태 코드 502)" {
+		t.Fatalf("error text = %q, want status-only text", err.Error())
+	}
+	var httpErr common.HTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("error type = %T, want common.HTTPError: %v", err, err)
+	}
+	if httpErr.StatusCode != http.StatusBadGateway {
+		t.Fatalf("StatusCode = %d, want %d", httpErr.StatusCode, http.StatusBadGateway)
+	}
+	if httpErr.Err == nil {
+		t.Fatal("HTTPError.Err = nil, want wrapped read failure")
+	}
+	if !errors.Is(err, readErr) || !errors.Is(httpErr.Err, readErr) {
+		t.Fatalf("read failure cause not reachable: err=%v httpErr.Err=%v", err, httpErr.Err)
 	}
 }
 

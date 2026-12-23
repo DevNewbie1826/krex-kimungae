@@ -175,7 +175,7 @@ func TestPerfResponseFallbackReaderLifetime(t *testing.T) {
 				return true, businessErr
 			}
 			// When the response completes and later requests allocate other response bodies.
-			if err := client.DoQuery(context.Background(), http.MethodGet, false, "/orders", nil, &out); err != businessErr {
+			if err := client.DoQuery(context.Background(), http.MethodGet, false, "/orders", nil, &out); !errors.Is(err, businessErr) {
 				t.Fatal(err)
 			}
 			other := perfResponseClient(perfResponsePayload(128), int64(len(payload)), debug, false)

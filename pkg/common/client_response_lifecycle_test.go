@@ -106,7 +106,7 @@ func TestSend_ResponseLifecycle(t *testing.T) {
 				if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
 					t.Fatalf("error=%v want identity=%v", err, tc.wantErr)
 				}
-				if tc.matched && err != businessErr {
+				if tc.matched && !errors.Is(err, businessErr) {
 					t.Fatalf("decoder error identity changed: %v", err)
 				}
 				if tc.wantText != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.wantText)) {
