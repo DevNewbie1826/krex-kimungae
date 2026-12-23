@@ -235,14 +235,14 @@ func TestListClosedOrders_PagesPastRecentOpenOrders(t *testing.T) {
 	if len(orders) != 2 {
 		t.Fatalf("len = %d, want 2 (두 번째 페이지에서 채워야 합니다)", len(orders))
 	}
-	if orders[0].OrderID != 20 || orders[1].OrderID != 19 {
-		t.Fatalf("orderIds = %d,%d, want 20,19", orders[0].OrderID, orders[1].OrderID)
+	if orders[0].OrderID != 19 || orders[1].OrderID != 20 {
+		t.Fatalf("orderIds = %d,%d, want 19,20 (오래된 순)", orders[0].OrderID, orders[1].OrderID)
 	}
 	if len(endTimes) != 2 {
 		t.Fatalf("요청 횟수 = %d, want 2 (페이지를 넘겨야 합니다)", len(endTimes))
 	}
-	if endTimes[1] != "2899" {
-		t.Fatalf("두 번째 endTime = %q, want 2899 (가장 오래된 주문 직전)", endTimes[1])
+	if endTimes[1] != "2900" {
+		t.Fatalf("두 번째 endTime = %q, want 2900 (경계 밀리초 포함)", endTimes[1])
 	}
 }
 

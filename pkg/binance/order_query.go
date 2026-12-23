@@ -2,11 +2,17 @@ package binance
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"sort"
 )
 
-// defaultOrdersLimit 은 /api/v3/allOrders 의 문서 기본값입니다. (최대 1000)
-const defaultOrdersLimit = 500
+const (
+	// defaultOrdersLimit 은 /api/v3/allOrders 의 문서 기본값입니다. (최대 1000)
+	defaultOrdersLimit = 500
+	// maxOrdersLimit 은 /api/v3/allOrders 의 문서 최대 limit 입니다.
+	maxOrdersLimit = 1000
+)
 
 // Order 는 주문 정보입니다. (GET /api/v3/order, GET /api/v3/allOrders, GET /api/v3/openOrders)
 // Upbit 의 Order 에 대응합니다.
@@ -197,6 +203,12 @@ type ListClosedOrdersRequest struct {
 // allOrders 는 상태 필터를 지원하지 않고 "최근 주문" 부터 limit 개만 돌려주므로,
 // 한 번의 응답만 걸러내면 최근 미체결 주문이 limit 을 채울 때 종료 주문이 0건으로 보입니다.
 // 그래서 endTime 을 뒤로 밀며 필요한 개수를 모을 때까지 페이지를 거슬러 올라갑니다.
+// 같은 밀리초에 주문이 여러 개면 endTime 을 oldest-1ms 로 되돌리지 않고 경계 밀리초를
+// 포함해 다시 조회하며 orderId 로 중복을 제거합니다. 페이지 요청은 문서 최대인 1000건을
+// 넘지 않고, 그 안에서 경계 밀리초 주문을 모두 모으지 못하면 오류를 돌려줍니다.
+// 각 페이지는 최신 limit 건을 고른 뒤 오래된 주문부터 돌려줄 수 있으므로, 페이지 순서에
+// 기대지 않고 지금까지 모은 종료 주문 중 최신 limit 건을 고른 뒤 시각과 주문 ID 오름차순으로
+// 정렬해 돌려줍니다.
 func (c *Client) ListClosedOrders(ctx context.Context, req *ListClosedOrdersRequest) ([]Order, error) {
 	if req == nil || req.Symbol == "" {
 		return nil, errMissing("symbol")
@@ -217,56 +229,104 @@ func (c *Client) ListClosedOrders(ctx context.Context, req *ListClosedOrdersRequ
 		limit = defaultOrdersLimit
 	}
 
+	pageSize := limit
+	if pageSize > maxOrdersLimit {
+		pageSize = maxOrdersLimit
+	}
+
 	closed := make([]Order, 0, limit)
+	seen := make(map[int64]struct{})
+	seenAt := make(map[int64]int)
+
 	endTime := req.EndTime
+	pageLimit := pageSize
+	resolvingBoundary := false
 
 	for {
 		page, err := c.ListOrdersByIds(ctx, &ListOrdersByIdsRequest{
 			Symbol:    req.Symbol,
 			StartTime: req.StartTime,
 			EndTime:   endTime,
-			Limit:     limit,
+			Limit:     pageLimit,
 		})
 		if err != nil {
 			return nil, err
 		}
 
+		newOrders := 0
 		for _, order := range page {
+			if _, ok := seen[order.OrderID]; ok {
+				continue
+			}
+			seen[order.OrderID] = struct{}{}
+			seenAt[order.Time]++
+			newOrders++
 			if _, ok := allowed[order.Status]; !ok {
 				continue
 			}
 			closed = append(closed, order)
-			if len(closed) >= limit {
-				return closed, nil
+		}
+
+		if len(closed) >= limit {
+			return trimNewestClosedOrders(closed, limit), nil
+		}
+
+		if newOrders == 0 {
+			// 경계 밀리초를 포함해 다시 물었는데도 새 주문이 없고 페이지가 가득 찼다면
+			// 최대 페이지(1000건) 안에서 그 밀리초 주문을 모두 모을 수 없다는 뜻입니다.
+			if resolvingBoundary && len(page) == pageLimit {
+				return nil, fmt.Errorf("같은 밀리초(%d) 주문을 모두 모을 수 없습니다 (페이지 최대 %d건)", endTime, maxOrdersLimit)
 			}
+			return trimNewestClosedOrders(closed, limit), nil
 		}
 
 		// 덜 채워진 페이지는 더 볼 과거가 없다는 뜻입니다.
-		if len(page) < limit {
-			return closed, nil
+		if len(page) < pageLimit {
+			return trimNewestClosedOrders(closed, limit), nil
 		}
 
-		// 페이지에서 가장 오래된 주문 직전까지 창을 뒤로 민다.
 		oldest := page[0].Time
-		for _, order := range page {
+		for _, order := range page[1:] {
 			if order.Time < oldest {
 				oldest = order.Time
 			}
 		}
 		if oldest <= 0 {
-			return closed, nil
+			return trimNewestClosedOrders(closed, limit), nil
+		}
+		if req.StartTime > 0 && oldest < req.StartTime {
+			return trimNewestClosedOrders(closed, limit), nil
+		}
+		if req.EndTime > 0 && oldest > req.EndTime {
+			return trimNewestClosedOrders(closed, limit), nil
 		}
 
-		next := oldest - 1
-		if req.StartTime > 0 && next < req.StartTime {
-			return closed, nil
+		// 경계 밀리초를 포함해 다시 조회하고 이미 본 같은 시각 주문 수만큼 페이지를 키운다.
+		nextLimit := pageSize + seenAt[oldest]
+		if nextLimit > maxOrdersLimit {
+			nextLimit = maxOrdersLimit
 		}
-		// endTime 이 무시되어 같은 페이지가 반복되면 무한 루프에 빠지므로 진행을 확인한다.
-		if endTime != 0 && next >= endTime {
-			return closed, nil
-		}
-		endTime = next
+		endTime = oldest
+		pageLimit = nextLimit
+		resolvingBoundary = true
 	}
+}
+
+// trimNewestClosedOrders 는 지금까지 모은 종료 주문 중 최신 limit 건만 남기고
+// 시각, 주문 ID 오름차순(오래된 순)으로 정렬합니다.
+// allOrders 페이지는 최신 limit 건을 고른 뒤 오래된 순으로 돌려줄 수 있어, 페이지를 받은
+// 순서대로 앞쪽부터 채우면 같은 페이지 안의 더 최신 주문을 놓칠 수 있습니다.
+func trimNewestClosedOrders(orders []Order, limit int) []Order {
+	sort.Slice(orders, func(i, j int) bool {
+		if orders[i].Time != orders[j].Time {
+			return orders[i].Time < orders[j].Time
+		}
+		return orders[i].OrderID < orders[j].OrderID
+	})
+	if len(orders) > limit {
+		orders = orders[len(orders)-limit:]
+	}
+	return orders
 }
 
 // MyTrade 는 계정 체결 내역입니다. (GET /api/v3/myTrades)
