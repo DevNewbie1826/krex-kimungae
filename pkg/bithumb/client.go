@@ -69,14 +69,50 @@ func (e ErrorResponse) Error() string {
 	return fmt.Sprintf("API 에러: %s (코드: %s)", e.ErrorInfo.Message, e.ErrorInfo.Name)
 }
 
-func decodeError(r io.Reader, statusCode int) (bool, error) {
-	var errResp ErrorResponse
-	if err := json.NewDecoder(r).Decode(&errResp); err == nil {
-		if strings.TrimSpace(errResp.ErrorInfo.Name) != "" || strings.TrimSpace(errResp.ErrorInfo.Message) != "" {
-			return true, errResp
-		}
+// errorText accepts exchange error fields that arrive as JSON strings or
+// numbers (for example Upbit's "name": 404) and stores their text form.
+type errorText string
+
+func (t *errorText) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*t = ""
+		return nil
 	}
-	return false, nil
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal([]byte(trimmed), &s); err != nil {
+			return err
+		}
+		*t = errorText(s)
+		return nil
+	}
+	*t = errorText(trimmed)
+	return nil
+}
+
+func decodeError(r io.Reader, statusCode int) (bool, error) {
+	var envelope struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.NewDecoder(r).Decode(&envelope); err != nil {
+		return false, nil
+	}
+	rawError := strings.TrimSpace(string(envelope.Error))
+	if rawError == "" || rawError[0] != '{' {
+		return false, nil
+	}
+	var info struct {
+		Message errorText `json:"message"`
+		Name    errorText `json:"name"`
+	}
+	if err := json.Unmarshal([]byte(rawError), &info); err != nil {
+		return false, nil
+	}
+	var errResp ErrorResponse
+	errResp.ErrorInfo.Message = string(info.Message)
+	errResp.ErrorInfo.Name = string(info.Name)
+	return true, errResp
 }
 
 // 해시 객체 생성에 따르는 오버헤드를 줄여 성능을 향상시킵니다.

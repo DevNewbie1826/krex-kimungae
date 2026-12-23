@@ -39,6 +39,16 @@ func TestClient_2xxErrorEnvelope_ConsultsDecoderBeforeDecode(t *testing.T) {
 		{"whitespace", " \n\t{ \"error\" : { \"name\" : \"insufficient_funds_ask\" } }\n"},
 		{"name only", `{"error":{"name":"insufficient_funds_ask"}}`},
 		{"message only", `{"error":{"message":"denied"}}`},
+		{"error not first", `{"status":"fail","error":{"name":"denied","message":"m"}}`},
+		{"extra top-level keys", `{"ok":true,"error":{"name":"denied","message":"m"},"tail":[1,2]}`},
+		{"inner extra key", `{"error":{"code":1,"name":"denied","message":"m"}}`},
+		{"empty name", `{"error":{"name":"","message":"m"}}`},
+		{"numeric name", `{"error":{"name":404,"message":"m"}}`},
+		{"empty object", `{"error":{}}`},
+		{"empty fields", `{"error":{"name":"","message":""}}`},
+		{"whitespace empty object", `{"status":"fail", "error" : { }}`},
+		{"duplicate error first null", `{"error":null,"error":{}}`},
+		{"escaped nested values before error", `{"data":"a\"b","nested":{"x":[1,{"y":"}"}]},"error":{}}`},
 	}
 
 	for _, tc := range bodies {
@@ -88,11 +98,14 @@ func TestClient_2xxNonEnvelope_DoesNotConsultDecoder(t *testing.T) {
 		{"binance msg error", `{"status":1,"msg":"error"}`, result{Status: 1, Msg: "error"}},
 		{"error null", `{"error":null,"ok":true}`, result{OK: true}},
 		{"error string", `{"error":"none","ok":true}`, result{OK: true}},
+		{"error string error", `{"error":"error","ok":true}`, result{OK: true}},
 		{"error array", `{"error":[],"ok":true}`, result{OK: true}},
-		{"error empty object", `{"error":{},"ok":true}`, result{OK: true}},
-		{"error non-envelope object", `{"error":{"foo":"bar"},"ok":true}`, result{OK: true}},
-		{"error empty name", `{"error":{"name":""},"ok":true}`, result{OK: true}},
-		{"error non-string name", `{"error":{"name":123},"ok":true}`, result{OK: true}},
+		{"error array with object", `{"error":[{"name":"x"}],"ok":true}`, result{OK: true}},
+		{"error number", `{"error":123,"ok":true}`, result{OK: true}},
+		{"error boolean", `{"error":true,"ok":true}`, result{OK: true}},
+		{"nested error not top-level", `{"data":{"error":{"name":"x"}},"ok":true}`, result{OK: true}},
+		{"escaped error text in value", `{"ok":true,"msg":"\"error\":{}"}`, result{OK: true, Msg: `"error":{}`}},
+		{"error null with status", `{"error":null,"status":1,"msg":"ok"}`, result{Status: 1, Msg: "ok"}},
 	}
 
 	for _, tt := range tests {
@@ -115,6 +128,43 @@ func TestClient_2xxNonEnvelope_DoesNotConsultDecoder(t *testing.T) {
 			}
 			if out != tt.want {
 				t.Fatalf("result = %+v, want %+v", out, tt.want)
+			}
+		})
+	}
+}
+
+func TestClient_2xxNonObjectBodies_DoNotConsultDecoder(t *testing.T) {
+	bodies := []struct {
+		name string
+		body string
+	}{
+		{"null", `null`},
+		{"number", `123`},
+		{"string", `"error"`},
+		{"string with error object text", `"{\"error\":{}}"`},
+		{"boolean", `true`},
+		{"empty array", `[]`},
+		{"array with error object", `[{"error":{"name":"x"}}]`},
+		{"array with leading whitespace", "  \n[1,2]"},
+	}
+
+	for _, tc := range bodies {
+		t.Run(tc.name, func(t *testing.T) {
+			decoderCalled := false
+			decoder := func(io.Reader, int) (bool, error) {
+				decoderCalled = true
+				return true, errors.New("decoder must not run")
+			}
+			c := newErrorEnvelopeClient(http.StatusOK, tc.body, decoder)
+			var out any
+
+			err := c.DoQuery(context.Background(), http.MethodGet, false, "/v2/orders", nil, &out)
+
+			if err != nil {
+				t.Fatalf("DoQuery error = %v", err)
+			}
+			if decoderCalled {
+				t.Fatal("ErrorDecoder called for non-object body")
 			}
 		})
 	}
