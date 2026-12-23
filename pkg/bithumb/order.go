@@ -192,9 +192,13 @@ func (c *Client) PlaceOrder(ctx context.Context, req PlaceOrderRequest) (PlaceOr
 	params := map[string]any{
 		"market":     req.Market,
 		"side":       req.Side,
-		"price":      req.Price,
-		"volume":     req.Volume,
 		"order_type": req.OrderType,
+	}
+	if req.Price != "" {
+		params["price"] = req.Price
+	}
+	if req.Volume != "" {
+		params["volume"] = req.Volume
 	}
 
 	var result PlaceOrderResponse
