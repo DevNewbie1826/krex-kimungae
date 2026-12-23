@@ -139,6 +139,9 @@ func (c *BaseWsClient) runWriterLoop() {
 						outcome.rejected++
 						continue
 					}
+					if !c.isSubscriptionActive(stored) {
+						continue
+					}
 					if !c.writeQueuedMessage(conn, queuedMessage{opcode: gws.OpcodeText, payload: payload}) {
 						break
 					}
