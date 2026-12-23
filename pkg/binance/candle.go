@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 )
 
 // 캔들 간격 상수 (GET /api/v3/klines interval 파라미터, 대소문자 구분)
@@ -49,6 +50,10 @@ type Kline struct {
 // UnmarshalJSON 은 Binance 배열 응답을 Kline 으로 디코딩합니다.
 // 형식: [openTime, open, high, low, close, volume, closeTime, quoteVol, trades, takerBase, takerQuote, ignore]
 func (k *Kline) UnmarshalJSON(data []byte) error {
+	if k.decodeKlineRow(data) {
+		return nil
+	}
+
 	var raw []json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -128,4 +133,172 @@ func (c *Client) ListCandles(ctx context.Context, req *ListCandlesRequest) ([]Kl
 	}
 
 	return klines, nil
+}
+
+// decodeKlineRow 는 Binance 캔들 행을 한 번 훑어 디코딩합니다.
+// 흔한 형태(이스케이프·비ASCII 문자열 없음, 11~12원소, 정수·문자열·null)만 처리하고,
+// 그 밖의 입력은 false 를 돌려주어 기존 encoding/json 경로가 오류와 부분 갱신을 그대로 재현하게 합니다.
+func (k *Kline) decodeKlineRow(data []byte) bool {
+	if k == nil {
+		return false
+	}
+	trimmed := trimJSON(data)
+	if len(trimmed) < 2 || trimmed[0] != '[' {
+		return false
+	}
+
+	tmp := *k
+	var spans [11][2]int // -1 이면 null 이라 기존 값을 유지합니다.
+	for i := range spans {
+		spans[i][0] = -1
+	}
+
+	i := 1
+	for field := 0; field < 11; field++ {
+		i = skipJSONSpace(trimmed, i)
+		if field > 0 {
+			if i >= len(trimmed) || trimmed[i] != ',' {
+				return false
+			}
+			i = skipJSONSpace(trimmed, i+1)
+		}
+		if hasJSONNull(trimmed, i) {
+			i += 4
+			continue
+		}
+		if field == 0 || field == 6 || field == 8 {
+			v, next, ok := parseKlineInt(trimmed, i)
+			if !ok {
+				return false
+			}
+			switch field {
+			case 0:
+				tmp.OpenTime = v
+			case 6:
+				tmp.CloseTime = v
+			case 8:
+				tmp.TradeCount = v
+			}
+			i = next
+			continue
+		}
+		start, end, next, ok := parseKlineString(trimmed, i)
+		if !ok {
+			return false
+		}
+		spans[field] = [2]int{start, end}
+		i = next
+	}
+
+	i = skipJSONSpace(trimmed, i)
+	if i < len(trimmed) && trimmed[i] == ',' {
+		var ok bool
+		i, ok = skipKlineIgnored(trimmed, skipJSONSpace(trimmed, i+1))
+		if !ok {
+			return false
+		}
+		i = skipJSONSpace(trimmed, i)
+	}
+	if i >= len(trimmed) || trimmed[i] != ']' || skipJSONSpace(trimmed, i+1) != len(trimmed) {
+		return false
+	}
+
+	row := string(trimmed)
+	dest := [11]*string{
+		nil, &tmp.Open, &tmp.High, &tmp.Low, &tmp.Close, &tmp.Volume,
+		nil, &tmp.QuoteAssetVolume, nil, &tmp.TakerBuyBaseVolume, &tmp.TakerBuyQuoteVolume,
+	}
+	for field, sp := range spans {
+		if sp[0] >= 0 {
+			*dest[field] = row[sp[0]:sp[1]]
+		}
+	}
+	*k = tmp
+	return true
+}
+
+func skipJSONSpace(data []byte, i int) int {
+	for i < len(data) {
+		switch data[i] {
+		case ' ', '\t', '\n', '\r':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func isKlineDelimiter(c byte) bool {
+	return c == ',' || c == ']' || c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+func hasJSONNull(data []byte, i int) bool {
+	if i+4 > len(data) || data[i] != 'n' || data[i+1] != 'u' || data[i+2] != 'l' || data[i+3] != 'l' {
+		return false
+	}
+	return i+4 == len(data) || isKlineDelimiter(data[i+4])
+}
+
+// parseKlineInt 는 소수·지수 없는 정수 리터럴만 받습니다. 나머지는 encoding/json 경로가 오류를 냅니다.
+func parseKlineInt(data []byte, i int) (int64, int, bool) {
+	start := i
+	if i < len(data) && data[i] == '-' {
+		i++
+	}
+	if i >= len(data) || data[i] < '0' || data[i] > '9' {
+		return 0, i, false
+	}
+	if data[i] == '0' {
+		i++
+		if i < len(data) && data[i] >= '0' && data[i] <= '9' {
+			return 0, i, false
+		}
+	} else {
+		for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+			i++
+		}
+	}
+	if i < len(data) && !isKlineDelimiter(data[i]) {
+		return 0, i, false
+	}
+	v, err := strconv.ParseInt(string(data[start:i]), 10, 64)
+	if err != nil {
+		return 0, i, false
+	}
+	return v, i, true
+}
+
+// parseKlineString 은 이스케이프·제어문자·비ASCII 가 없는 문자열만 받습니다.
+func parseKlineString(data []byte, i int) (start, end, next int, ok bool) {
+	if i >= len(data) || data[i] != '"' {
+		return 0, 0, i, false
+	}
+	start = i + 1
+	for j := start; j < len(data); j++ {
+		c := data[j]
+		if c == '"' {
+			return start, j, j + 1, true
+		}
+		if c < 0x20 || c == '\\' || c >= 0x80 {
+			return 0, 0, j, false
+		}
+	}
+	return 0, 0, len(data), false
+}
+
+// skipKlineIgnored 는 12번째(무시하는) 원소 중 흔한 형태만 건너뜁니다.
+func skipKlineIgnored(data []byte, i int) (int, bool) {
+	if hasJSONNull(data, i) {
+		return i + 4, true
+	}
+	if i < len(data) && data[i] == '"' {
+		_, _, next, ok := parseKlineString(data, i)
+		return next, ok
+	}
+	if i < len(data) && (data[i] == '-' || (data[i] >= '0' && data[i] <= '9')) {
+		_, next, ok := parseKlineInt(data, i)
+		return next, ok
+	}
+	return i, false
 }
