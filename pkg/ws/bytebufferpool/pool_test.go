@@ -29,17 +29,18 @@ func TestPoolGetUsesAvailableBuffer(t *testing.T) {
 
 func TestPoolPutAdmission(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		limit    uint64
-		capacity int
-		wantLen  int
+		name       string
+		limit      uint64
+		capacity   int
+		wantLen    int
+		wantBucket int
 	}{
-		{"initial_below_limit", 0, 65535, 0},
-		{"initial_at_limit", 0, 65536, 0},
-		{"initial_above_limit", 0, 65537, 1},
-		{"calibrated_at_limit", 128, 128, 0},
-		{"calibrated_above_limit", 128, 129, 1},
-		{"calibrated_above_initial_limit", 131072, 131072, 0},
+		{"initial_below_limit", 0, 65535, 0, 10},
+		{"initial_at_limit", 0, 65536, 0, 10},
+		{"initial_above_limit", 0, 65537, 1, -1},
+		{"calibrated_at_limit", 128, 128, 0, 1},
+		{"calibrated_above_limit", 128, 129, 1, -1},
+		{"calibrated_above_initial_limit", 131072, 131072, 0, 11},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// Given
@@ -52,12 +53,13 @@ func TestPoolPutAdmission(t *testing.T) {
 			if len(b.B) != tt.wantLen || cap(b.B) != tt.capacity || b.B[:1][0] != 'x' {
 				t.Fatalf("Put: len=%d cap=%d byte=%q; want %d, %d, x", len(b.B), cap(b.B), b.B[:1][0], tt.wantLen, tt.capacity)
 			}
-			if p.calls[0] != 1 {
-				t.Fatalf("length-1 bucket calls=%d; want 1 even for rejected capacity", p.calls[0])
-			}
-			for i, calls := range p.calls[1:] {
-				if calls != 0 {
-					t.Fatalf("bucket %d calls=%d; want 0", i+1, calls)
+			for i, calls := range p.calls {
+				want := uint64(0)
+				if i == tt.wantBucket {
+					want = 1
+				}
+				if calls != want {
+					t.Fatalf("bucket %d calls=%d; want %d", i, calls, want)
 				}
 			}
 		})

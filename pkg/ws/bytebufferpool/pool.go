@@ -91,20 +91,27 @@ func Put(b *ByteBuffer) { defaultPool.Put(b) }
 //
 // The buffer mustn't be accessed after returning to the pool.
 func (p *Pool) Put(b *ByteBuffer) {
-	idx := index(len(b.B))
+	if cap(b.B) > p.maxBufferSize() {
+		return
+	}
 
+	idx := index(cap(b.B))
 	if atomic.AddUint64(&p.calls[idx], 1) > calibrateCallsThreshold {
 		p.calibrate()
 	}
 
-	maxSize := int(atomic.LoadUint64(&p.maxSize))
-	if maxSize == 0 {
-		maxSize = defaultMaxSize
-	}
-	if cap(b.B) <= maxSize {
+	if cap(b.B) <= p.maxBufferSize() {
 		b.Reset()
 		p.pool.Put(b)
 	}
+}
+
+func (p *Pool) maxBufferSize() int {
+	maxSize := int(atomic.LoadUint64(&p.maxSize))
+	if maxSize == 0 {
+		return defaultMaxSize
+	}
+	return maxSize
 }
 
 func (p *Pool) calibrate() {
