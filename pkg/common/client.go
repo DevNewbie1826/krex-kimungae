@@ -39,12 +39,19 @@ func WithDebug(w io.Writer) Option {
 }
 
 func NewClient(baseUrl, apiKey, apiSecretKey, passphrase string, signer Signer, decodeError ErrorDecoder, options ...Option) *BaseClient {
+	defaultHTTPClient := gzipclient.New(&http.Client{
+		// 리다이렉트를 따라가면 X-MBX-APIKEY 같은 인증 헤더가 다른 호스트로 전달될 수 있습니다.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	})
+
 	client := &BaseClient{
 		BaseUrl:              baseUrl,
 		ApiKey:               apiKey,
 		ApiSecretKey:         apiSecretKey,
 		Passphrase:           passphrase,
-		HttpClient:           gzipclient.New(http.DefaultClient),
+		HttpClient:           defaultHTTPClient,
 		Signer:               signer,
 		ErrorDecoder:         decodeError,
 		debugBodyPreviewSize: defaultDebugBodyPreviewSize,
