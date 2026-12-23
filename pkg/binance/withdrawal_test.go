@@ -418,3 +418,129 @@ func TestGetWithdrawal_ExplicitLimitKeepsValueAndReportsRange(t *testing.T) {
 		t.Fatalf("limit = %q, want 100 (호출자가 지정한 값 유지)", got)
 	}
 }
+
+// TestWithdraw_WalletTypeQuery 는 WalletType 포인터에 따라 walletType 쿼리 전송 여부와
+// 값이 달라지는지 확인합니다. nil 은 생략(현재 선택된 지갑), 0 은 현물 명시 전송,
+// 1 은 펀딩 전송입니다.
+func TestWithdraw_WalletTypeQuery(t *testing.T) {
+	zero, one := 0, 1
+	tests := []struct {
+		name       string
+		walletType *int
+		wantSent   bool
+		wantValue  string
+	}{
+		{name: "nil omits walletType", walletType: nil, wantSent: false},
+		{name: "zero spot sent explicitly", walletType: &zero, wantSent: true, wantValue: "0"},
+		{name: "one funding sent", walletType: &one, wantSent: true, wantValue: "1"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, log := newWithdrawalTestClient(t, `{"id":"withdraw-1"}`)
+
+			res, err := client.Withdraw(context.Background(), &binance.WithdrawRequest{
+				Coin:               "BTC",
+				Network:            "BTC",
+				Address:            "bc1qexample",
+				Amount:             "0.001",
+				AddressTag:         "tag-1",
+				WithdrawOrderID:    "order-1",
+				Name:               "my-address",
+				TransactionFeeFlag: true,
+				WalletType:         tt.walletType,
+			})
+			if err != nil {
+				t.Fatalf("Withdraw: %v", err)
+			}
+			if res == nil || res.ID != "withdraw-1" {
+				t.Fatalf("response = %+v, want ID withdraw-1", res)
+			}
+
+			requests := log.all()
+			if len(requests) != 1 {
+				t.Fatalf("요청 횟수 = %d, want 1", len(requests))
+			}
+			req := requests[0]
+			if req.method != http.MethodPost || req.path != "/sapi/v1/capital/withdraw/apply" {
+				t.Fatalf("요청 = %s %s, want POST /sapi/v1/capital/withdraw/apply", req.method, req.path)
+			}
+
+			wantQuery := map[string]string{
+				"coin":               "BTC",
+				"network":            "BTC",
+				"address":            "bc1qexample",
+				"amount":             "0.001",
+				"addressTag":         "tag-1",
+				"withdrawOrderId":    "order-1",
+				"name":               "my-address",
+				"transactionFeeFlag": "true",
+			}
+			for key, want := range wantQuery {
+				if got := req.query.Get(key); got != want {
+					t.Errorf("%s = %q, want %q (query=%q)", key, got, want, req.rawQuery)
+				}
+			}
+
+			_, sent := req.query["walletType"]
+			if sent != tt.wantSent {
+				t.Fatalf("query has walletType = %v, want %v (query=%q)", sent, tt.wantSent, req.rawQuery)
+			}
+			if tt.wantSent && req.query.Get("walletType") != tt.wantValue {
+				t.Fatalf("walletType = %q, want %q", req.query.Get("walletType"), tt.wantValue)
+			}
+		})
+	}
+}
+
+// TestWithdraw_ValidationPreserved 는 WalletType 형 변경과 무관하게 필수 파라미터 검증이
+// 요청 전송 전에 기존대로 실패하는지 확인합니다.
+func TestWithdraw_ValidationPreserved(t *testing.T) {
+	tests := []struct {
+		name    string
+		req     *binance.WithdrawRequest
+		wantErr string
+	}{
+		{name: "nil request", req: nil, wantErr: "요청 파라미터 파라미터는 필수입니다"},
+		{
+			name:    "missing coin",
+			req:     &binance.WithdrawRequest{Network: "BTC", Address: "bc1qexample", Amount: "0.001"},
+			wantErr: "coin 파라미터는 필수입니다",
+		},
+		{
+			name:    "missing network",
+			req:     &binance.WithdrawRequest{Coin: "BTC", Address: "bc1qexample", Amount: "0.001"},
+			wantErr: "network 파라미터는 필수입니다",
+		},
+		{
+			name:    "missing address",
+			req:     &binance.WithdrawRequest{Coin: "BTC", Network: "BTC", Amount: "0.001"},
+			wantErr: "address 파라미터는 필수입니다",
+		},
+		{
+			name:    "missing amount",
+			req:     &binance.WithdrawRequest{Coin: "BTC", Network: "BTC", Address: "bc1qexample"},
+			wantErr: "amount 파라미터는 필수입니다",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, log := newWithdrawalTestClient(t, `{"id":"withdraw-1"}`)
+
+			res, err := client.Withdraw(context.Background(), tt.req)
+			if err == nil {
+				t.Fatalf("err = nil, want %q (response=%+v)", tt.wantErr, res)
+			}
+			if err.Error() != tt.wantErr {
+				t.Fatalf("err = %q, want %q", err.Error(), tt.wantErr)
+			}
+			if res != nil {
+				t.Fatalf("response = %+v, want nil", res)
+			}
+			if requests := log.all(); len(requests) != 0 {
+				t.Fatalf("요청 횟수 = %d, want 0 (검증 실패 시 요청을 보내면 안 됨)", len(requests))
+			}
+		})
+	}
+}
