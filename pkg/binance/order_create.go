@@ -70,23 +70,24 @@ type Fill struct {
 
 // NewOrderResponse 는 주문 생성 응답입니다. (ACK/RESULT/FULL 공통 상위 필드)
 type NewOrderResponse struct {
-	Symbol                  string `json:"symbol"`                  // 심볼
-	OrderID                 int64  `json:"orderId"`                 // 주문 ID
-	OrderListID             int64  `json:"orderListId"`             // 주문 목록 ID (단일 주문은 -1)
-	ClientOrderID           string `json:"clientOrderId"`           // 클라이언트 주문 ID
-	TransactTime            int64  `json:"transactTime"`            // 주문 접수 시각 (ms)
-	Price                   string `json:"price"`                   // 주문 단가
-	OrigQty                 string `json:"origQty"`                 // 주문 수량
-	ExecutedQty             string `json:"executedQty"`             // 체결 수량
-	OrigQuoteOrderQty       string `json:"origQuoteOrderQty"`       // 주문 금액
-	CummulativeQuoteQty     string `json:"cummulativeQuoteQty"`     // 누적 체결 금액
-	Status                  string `json:"status"`                  // 주문 상태
-	TimeInForce             string `json:"timeInForce"`             // 체결 조건
-	Type                    string `json:"type"`                    // 주문 유형
-	Side                    string `json:"side"`                    // 주문 방향
-	WorkingTime             int64  `json:"workingTime"`             // 주문이 활성화된 시각 (ms)
-	SelfTradePreventionMode string `json:"selfTradePreventionMode"` // 자기거래 방지 모드
-	Fills                   []Fill `json:"fills"`                   // 체결 상세 (FULL 응답)
+	Symbol                  string           `json:"symbol"`                  // 심볼
+	OrderID                 int64            `json:"orderId"`                 // 주문 ID
+	OrderListID             int64            `json:"orderListId"`             // 주문 목록 ID (단일 주문은 -1)
+	ClientOrderID           string           `json:"clientOrderId"`           // 클라이언트 주문 ID
+	TransactTime            int64            `json:"transactTime"`            // 주문 접수 시각 (ms)
+	Price                   string           `json:"price"`                   // 주문 단가
+	OrigQty                 string           `json:"origQty"`                 // 주문 수량
+	ExecutedQty             string           `json:"executedQty"`             // 체결 수량
+	OrigQuoteOrderQty       string           `json:"origQuoteOrderQty"`       // 주문 금액
+	CummulativeQuoteQty     string           `json:"cummulativeQuoteQty"`     // 누적 체결 금액
+	Status                  string           `json:"status"`                  // 주문 상태
+	TimeInForce             string           `json:"timeInForce"`             // 체결 조건
+	Type                    string           `json:"type"`                    // 주문 유형
+	Side                    string           `json:"side"`                    // 주문 방향
+	WorkingTime             int64            `json:"workingTime"`             // 주문이 활성화된 시각 (ms)
+	SelfTradePreventionMode string           `json:"selfTradePreventionMode"` // 자기거래 방지 모드
+	Fills                   []Fill           `json:"fills"`                   // 체결 상세 (FULL 응답)
+	PreventedMatches        []PreventedMatch `json:"preventedMatches"`        // STP 로 방지된 매칭 상세 (FULL 응답)
 }
 
 // NewOrder 는 주문을 생성합니다. (POST /api/v3/order)

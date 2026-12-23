@@ -14,33 +14,51 @@ const (
 	maxOrdersLimit = 1000
 )
 
+// PreventedMatch 는 STP(자기거래 방지)로 차단된 매칭 상세입니다.
+// FULL 주문 응답의 preventedMatches[] 와 GET /api/v3/myPreventedMatches 항목에 해당합니다.
+type PreventedMatch struct {
+	Symbol                           string `json:"symbol"`                           // 심볼
+	PreventedMatchID                 int64  `json:"preventedMatchId"`                 // 방지된 매칭 ID
+	TakerOrderID                     int64  `json:"takerOrderId"`                     // 테이커 주문 ID
+	MakerSymbol                      string `json:"makerSymbol"`                      // 메이커 심볼
+	MakerOrderID                     int64  `json:"makerOrderId"`                     // 메이커 주문 ID
+	TradeGroupID                     int64  `json:"tradeGroupId"`                     // 트레이드 그룹 ID (-1 이면 미설정)
+	SelfTradePreventionMode          string `json:"selfTradePreventionMode"`          // 자기거래 방지 모드
+	Price                            string `json:"price"`                            // 매칭 가격
+	TakerPreventedQuantity           string `json:"takerPreventedQuantity"`           // 테이커 측 방지 수량
+	MakerPreventedQuantity           string `json:"makerPreventedQuantity"`           // 메이커 측 방지 수량
+	EffectiveSelfTradePreventionMode string `json:"effectiveSelfTradePreventionMode"` // 실제 적용된 자기거래 방지 모드 (주문 모드와 다를 때만)
+	TransactTime                     int64  `json:"transactTime"`                     // 매칭 시각 (ms)
+}
+
 // Order 는 주문 정보입니다. (GET /api/v3/order, GET /api/v3/allOrders, GET /api/v3/openOrders)
 // Upbit 의 Order 에 대응합니다.
 type Order struct {
-	Symbol                  string `json:"symbol"`                  // 심볼
-	OrderID                 int64  `json:"orderId"`                 // 주문 ID
-	OrderListID             int64  `json:"orderListId"`             // 주문 목록 ID (단일 주문은 -1)
-	ClientOrderID           string `json:"clientOrderId"`           // 클라이언트 주문 ID
-	OrigClientOrderID       string `json:"origClientOrderId"`       // 취소 응답에만 존재하는 원 주문 클라이언트 ID
-	Price                   string `json:"price"`                   // 주문 단가
-	OrigQty                 string `json:"origQty"`                 // 주문 수량
-	ExecutedQty             string `json:"executedQty"`             // 체결 수량
-	OrigQuoteOrderQty       string `json:"origQuoteOrderQty"`       // 주문 금액
-	CummulativeQuoteQty     string `json:"cummulativeQuoteQty"`     // 누적 체결 금액
-	Status                  string `json:"status"`                  // 주문 상태 (OrderStatus*)
-	TimeInForce             string `json:"timeInForce"`             // 체결 조건
-	Type                    string `json:"type"`                    // 주문 유형
-	Side                    string `json:"side"`                    // 주문 방향
-	StopPrice               string `json:"stopPrice"`               // 트리거 가격
-	IcebergQty              string `json:"icebergQty"`              // 아이스버그 수량
-	Time                    int64  `json:"time"`                    // 주문 생성 시각 (ms)
-	UpdateTime              int64  `json:"updateTime"`              // 최종 갱신 시각 (ms)
-	IsWorking               bool   `json:"isWorking"`               // 주문이 현재 동작 중인지
-	WorkingTime             int64  `json:"workingTime"`             // 주문 활성화 시각 (ms)
-	SelfTradePreventionMode string `json:"selfTradePreventionMode"` // 자기거래 방지 모드
-	PreventedMatchID        int64  `json:"preventedMatchId"`        // STP 로 만료된 경우 매칭 ID
-	PreventedQuantity       string `json:"preventedQuantity"`       // STP 로 만료된 수량
-	ExpiryReason            string `json:"expiryReason"`            // 주문 만료 사유
+	Symbol                  string           `json:"symbol"`                  // 심볼
+	OrderID                 int64            `json:"orderId"`                 // 주문 ID
+	OrderListID             int64            `json:"orderListId"`             // 주문 목록 ID (단일 주문은 -1)
+	ClientOrderID           string           `json:"clientOrderId"`           // 클라이언트 주문 ID
+	OrigClientOrderID       string           `json:"origClientOrderId"`       // 취소 응답에만 존재하는 원 주문 클라이언트 ID
+	Price                   string           `json:"price"`                   // 주문 단가
+	OrigQty                 string           `json:"origQty"`                 // 주문 수량
+	ExecutedQty             string           `json:"executedQty"`             // 체결 수량
+	OrigQuoteOrderQty       string           `json:"origQuoteOrderQty"`       // 주문 금액
+	CummulativeQuoteQty     string           `json:"cummulativeQuoteQty"`     // 누적 체결 금액
+	Status                  string           `json:"status"`                  // 주문 상태 (OrderStatus*)
+	TimeInForce             string           `json:"timeInForce"`             // 체결 조건
+	Type                    string           `json:"type"`                    // 주문 유형
+	Side                    string           `json:"side"`                    // 주문 방향
+	StopPrice               string           `json:"stopPrice"`               // 트리거 가격
+	IcebergQty              string           `json:"icebergQty"`              // 아이스버그 수량
+	Time                    int64            `json:"time"`                    // 주문 생성 시각 (ms)
+	UpdateTime              int64            `json:"updateTime"`              // 최종 갱신 시각 (ms)
+	IsWorking               bool             `json:"isWorking"`               // 주문이 현재 동작 중인지
+	WorkingTime             int64            `json:"workingTime"`             // 주문 활성화 시각 (ms)
+	SelfTradePreventionMode string           `json:"selfTradePreventionMode"` // 자기거래 방지 모드
+	PreventedMatchID        int64            `json:"preventedMatchId"`        // STP 로 만료된 경우 매칭 ID
+	PreventedQuantity       string           `json:"preventedQuantity"`       // STP 로 만료된 수량
+	ExpiryReason            string           `json:"expiryReason"`            // 주문 만료 사유
+	PreventedMatches        []PreventedMatch `json:"preventedMatches"`        // STP 로 방지된 매칭 상세 (FULL 응답)
 }
 
 // GetOrderChanceRequest 는 주문 가능 정보 조회 요청입니다.

@@ -163,17 +163,20 @@ func jsonArrayParam(values []string) string {
 
 // SymbolRules 는 주문 생성에 필요한 최소 거래 규칙입니다.
 type SymbolRules struct {
-	Symbol      string `json:"symbol"`      // 심볼
-	Status      string `json:"status"`      // 거래 상태
-	BaseAsset   string `json:"baseAsset"`   // 기준 자산
-	QuoteAsset  string `json:"quoteAsset"`  // 호가 자산
-	TickSize    string `json:"tickSize"`    // 가격 단위 (PRICE_FILTER)
-	MinPrice    string `json:"minPrice"`    // 최소 가격 (PRICE_FILTER)
-	MaxPrice    string `json:"maxPrice"`    // 최대 가격 (PRICE_FILTER)
-	StepSize    string `json:"stepSize"`    // 수량 단위 (LOT_SIZE)
-	MinQty      string `json:"minQty"`      // 최소 수량 (LOT_SIZE)
-	MaxQty      string `json:"maxQty"`      // 최대 수량 (LOT_SIZE)
-	MinNotional string `json:"minNotional"` // 최소 주문 금액 (NOTIONAL)
+	Symbol         string `json:"symbol"`         // 심볼
+	Status         string `json:"status"`         // 거래 상태
+	BaseAsset      string `json:"baseAsset"`      // 기준 자산
+	QuoteAsset     string `json:"quoteAsset"`     // 호가 자산
+	TickSize       string `json:"tickSize"`       // 가격 단위 (PRICE_FILTER)
+	MinPrice       string `json:"minPrice"`       // 최소 가격 (PRICE_FILTER)
+	MaxPrice       string `json:"maxPrice"`       // 최대 가격 (PRICE_FILTER)
+	StepSize       string `json:"stepSize"`       // 수량 단위 (LOT_SIZE)
+	MinQty         string `json:"minQty"`         // 최소 수량 (LOT_SIZE)
+	MaxQty         string `json:"maxQty"`         // 최대 수량 (LOT_SIZE)
+	MinNotional    string `json:"minNotional"`    // 최소 주문 금액 (NOTIONAL)
+	MarketStepSize string `json:"marketStepSize"` // 시장가 수량 단위 (MARKET_LOT_SIZE)
+	MarketMinQty   string `json:"marketMinQty"`   // 시장가 최소 주문 수량 (MARKET_LOT_SIZE)
+	MarketMaxQty   string `json:"marketMaxQty"`   // 시장가 최대 주문 수량 (MARKET_LOT_SIZE)
 }
 
 // ListSymbolRules 는 심볼별 주문 규칙(tickSize/stepSize/minNotional)을 조회합니다.
@@ -202,6 +205,8 @@ func (c *Client) ListSymbolRules(ctx context.Context, symbols []string) ([]Symbo
 				rule.TickSize, rule.MinPrice, rule.MaxPrice = f.TickSize, f.MinPrice, f.MaxPrice
 			case "LOT_SIZE":
 				rule.StepSize, rule.MinQty, rule.MaxQty = f.StepSize, f.MinQty, f.MaxQty
+			case "MARKET_LOT_SIZE":
+				rule.MarketStepSize, rule.MarketMinQty, rule.MarketMaxQty = f.StepSize, f.MinQty, f.MaxQty
 			case "NOTIONAL":
 				rule.MinNotional = f.MinNotional
 			}
