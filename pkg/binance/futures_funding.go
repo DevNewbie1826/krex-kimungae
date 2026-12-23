@@ -2,6 +2,7 @@ package binance
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"strconv"
 )
@@ -40,11 +41,14 @@ func (f FundingInfo) MinutesToFunding() float64 {
 // ShortPaysKRW 는 다음 정산에서 숏이 지급할 금액(원)입니다.
 // 양수 펀딩이면 숏이 받으므로 음수를 돌려줍니다(지급이 아님).
 //
+// qty 의 부호는 무시하고 절대값으로 계산합니다. 바이낸스 positionRisk 의
+// positionAmt 처럼 숏 포지션에서 음수로 오는 값을 부호 그대로 넘겨도 됩니다.
+//
 // 명목은 **markPrice** 기준입니다. 바이낸스는 펀딩을 mark 가격 명목으로
 // 계산하므로 지수/최종가가 아니라 mark 를 씁니다.
 func (f FundingInfo) ShortPaysKRW(qty float64, usdkrw float64) float64 {
-	// funding = rate × 명목(USDT). 명목 = qty × markPrice
-	notionalUSDT := qty * f.MarkPrice
+	// funding = rate × 명목(USDT). 명목 = |qty| × markPrice
+	notionalUSDT := math.Abs(qty) * f.MarkPrice
 	// 숏은 rate 만큼 받으므로 지급액은 부호를 뒤집습니다.
 	return -f.LastFundingRate * notionalUSDT * usdkrw
 }
