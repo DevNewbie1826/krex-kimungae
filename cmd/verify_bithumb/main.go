@@ -92,7 +92,7 @@ func main() {
 		}
 		fmt.Printf("   ✅ 티커 수: %d개\n", len(tickers))
 		for _, t := range tickers {
-			fmt.Printf("      - %s: %d원\n", t.Market, t.TradePrice)
+			fmt.Printf("      - %s: %.0f원\n", t.Market, t.TradePrice)
 		}
 		return nil
 	})
@@ -423,17 +423,17 @@ func main() {
 	if err != nil {
 		log.Printf("❌ 현재가 조회 실패: %v", err)
 	}
-	var currentPrice int
+	var currentPrice float64
 	if len(tickers) > 0 {
 		currentPrice = tickers[0].TradePrice
-		fmt.Printf("   📊 현재 BTC 가격: %d원\n", currentPrice)
+		fmt.Printf("   📊 현재 BTC 가격: %.0f원\n", currentPrice)
 	}
 
 	// 7-2. PlaceOrder (현재가 -10% 지정가 매수 주문)
 	if currentPrice > 0 {
 		testAPI("PlaceOrder", func() error {
 			// 현재가의 90%로 주문가 설정 (호가 단위: 1000원)
-			orderPrice := int(float64(currentPrice)*0.9) / 1000 * 1000
+			orderPrice := int(currentPrice*0.9) / 1000 * 1000
 			targetAmount := 6000.0 // 최소 주문 금액 (5,000원 이상)
 			volume := targetAmount / float64(orderPrice)
 

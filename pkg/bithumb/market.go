@@ -47,24 +47,24 @@ type Ticker struct {
 	TradeDateKst       string  `json:"trade_date_kst"`        // 체결 일자 (KST)
 	TradeTimeKst       string  `json:"trade_time_kst"`        // 체결 시각 (KST)
 	TradeTimestamp     int     `json:"trade_timestamp"`       // 체결 타임스탬프
-	OpeningPrice       int     `json:"opening_price"`         // 시가
-	HighPrice          int     `json:"high_price"`            // 고가
-	LowPrice           int     `json:"low_price"`             // 저가
-	TradePrice         int     `json:"trade_price"`           // 현재가 (최근 체결가)
-	PrevClosingPrice   int     `json:"prev_closing_price"`    // 전일 종가
+	OpeningPrice       float64 `json:"opening_price"`         // 시가
+	HighPrice          float64 `json:"high_price"`            // 고가
+	LowPrice           float64 `json:"low_price"`             // 저가
+	TradePrice         float64 `json:"trade_price"`           // 현재가 (최근 체결가)
+	PrevClosingPrice   float64 `json:"prev_closing_price"`    // 전일 종가
 	Change             string  `json:"change"`                // 변동 타입 (RISE: 상승, FALL: 하락, EVEN: 보합)
-	ChangePrice        int     `json:"change_price"`          // 변동 가격
+	ChangePrice        float64 `json:"change_price"`          // 변동 가격
 	ChangeRate         float64 `json:"change_rate"`           // 변동률
-	SignedChangePrice  int     `json:"signed_change_price"`   // 부호 있는 변동 가격
+	SignedChangePrice  float64 `json:"signed_change_price"`   // 부호 있는 변동 가격
 	SignedChangeRate   float64 `json:"signed_change_rate"`    // 부호 있는 변동률
 	TradeVolume        float64 `json:"trade_volume"`          // 최근 체결량
 	AccTradePrice      float64 `json:"acc_trade_price"`       // 누적 체결 금액
 	AccTradePrice24h   float64 `json:"acc_trade_price_24h"`   // 24시간 누적 체결 금액
 	AccTradeVolume     float64 `json:"acc_trade_volume"`      // 누적 체결량
 	AccTradeVolume24h  float64 `json:"acc_trade_volume_24h"`  // 24시간 누적 체결량
-	Highest52WeekPrice int     `json:"highest_52_week_price"` // 52주 신고가
+	Highest52WeekPrice float64 `json:"highest_52_week_price"` // 52주 신고가
 	Highest52WeekDate  string  `json:"highest_52_week_date"`  // 52주 신고가 달성일
-	Lowest52WeekPrice  int     `json:"lowest_52_week_price"`  // 52주 신저가
+	Lowest52WeekPrice  float64 `json:"lowest_52_week_price"`  // 52주 신저가
 	Lowest52WeekDate   string  `json:"lowest_52_week_date"`   // 52주 신저가 달성일
 	Timestamp          int     `json:"timestamp"`             // 타임스탬프
 }
@@ -87,8 +87,8 @@ func (c *Client) CurrentPriceInformation(ctx context.Context, markets string) (T
 
 // OrderbookUnit 호가 단위
 type OrderbookUnit struct {
-	AskPrice int     `json:"ask_price"` // 매도 가격
-	BidPrice int     `json:"bid_price"` // 매수 가격
+	AskPrice float64 `json:"ask_price"` // 매도 가격
+	BidPrice float64 `json:"bid_price"` // 매수 가격
 	AskSize  float64 `json:"ask_size"`  // 매도 수량
 	BidSize  float64 `json:"bid_size"`  // 매수 수량
 }
