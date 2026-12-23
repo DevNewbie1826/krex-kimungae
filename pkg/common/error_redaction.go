@@ -6,45 +6,36 @@ import (
 	"strings"
 )
 
-func shouldMaskErrorQueryKey(key string) bool {
-	if strings.EqualFold(key, "signature") {
-		return true
-	}
-
-	lower := strings.ToLower(key)
-	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "key")
-}
-
-// redactedErrorURL returns rawURL with the values of signature and credential
-// query parameters replaced by "[redacted]". Parameter order and all other
-// bytes are preserved.
+// redactedErrorURL returns rawURL with the values of the signature and
+// credential query parameters replaced by "[redacted]". The existing debug
+// redactor handles credential keys; this addendum masks signature until the
+// shared query predicate includes it. Parameter order and other bytes are
+// preserved.
 func redactedErrorURL(rawURL string) string {
-	base, fragment, hasFragment := strings.Cut(rawURL, "#")
-	prefix, query, hasQuery := strings.Cut(base, "?")
-	if !hasQuery || query == "" {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.RawQuery == "" {
 		return rawURL
 	}
 
-	parts := strings.Split(query, "&")
-	for i, part := range parts {
-		rawKey, _, _ := strings.Cut(part, "=")
-		if rawKey == "" {
-			continue
+	if strings.Contains(strings.ToLower(u.RawQuery), "signature") {
+		parts := strings.Split(u.RawQuery, "&")
+		for i, part := range parts {
+			rawKey, _, _ := strings.Cut(part, "=")
+			if rawKey == "" {
+				continue
+			}
+			key, err := url.QueryUnescape(rawKey)
+			if err != nil {
+				key = rawKey
+			}
+			if strings.EqualFold(key, "signature") {
+				parts[i] = rawKey + "=[redacted]"
+			}
 		}
-		key, err := url.QueryUnescape(rawKey)
-		if err != nil {
-			key = rawKey
-		}
-		if shouldMaskErrorQueryKey(key) {
-			parts[i] = rawKey + "=[redacted]"
-		}
+		u.RawQuery = strings.Join(parts, "&")
 	}
 
-	redacted := prefix + "?" + strings.Join(parts, "&")
-	if hasFragment {
-		redacted += "#" + fragment
-	}
-	return redacted
+	return redactedURL(u)
 }
 
 // wrapRequestError wraps a transport error from client.Do. A *url.Error URL can
