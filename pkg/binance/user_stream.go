@@ -261,43 +261,80 @@ func NewUserDataStreamSubscriber(wsClient *ws.BaseWsClient, client *Client) *Use
 	return s
 }
 
+// cloneUserDataStreamFilter 는 호출자가 이후에 필터를 바꿔도 저장된 재전송 필터가
+// 영향을 받지 않도록 슬라이스를 모두 복사한 스냅샷을 만듭니다.
+func cloneUserDataStreamFilter(filter *UserDataStreamFilter) *UserDataStreamFilter {
+	if filter == nil {
+		return nil
+	}
+
+	return &UserDataStreamFilter{
+		EventTypes:     append([]string(nil), filter.EventTypes...),
+		Symbols:        append([]string(nil), filter.Symbols...),
+		Assets:         append([]string(nil), filter.Assets...),
+		ExecutionTypes: append([]string(nil), filter.ExecutionTypes...),
+	}
+}
+
 // Subscribe 는 현재 서버 시각으로 서명한 구독을 전송하고 등록합니다.
+// 필터는 호출자의 객체와 분리된 스냅샷으로 보관하므로 구독 후 호출자가 필터를
+// 바꿔도 재연결 재전송에는 처음 구독한 필터가 그대로 쓰입니다.
 // 재연결되면 같은 id 와 필터로 다시 서명해 재전송합니다.
 func (s *UserDataStreamSubscriber) Subscribe(requestID string, filter *UserDataStreamFilter) ([]byte, error) {
 	if requestID == "" {
 		return nil, errMissing("requestID")
 	}
 
-	payload, err := s.sign(requestID, filter)
+	snapshot := cloneUserDataStreamFilter(filter)
+	payload, err := s.sign(requestID, snapshot)
 	if err != nil {
 		return nil, err
 	}
 
 	s.mu.Lock()
-	s.registered[requestID] = userDataStreamRegistration{payload: payload, filter: filter}
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+
+	previous, hadPrevious := s.registered[requestID]
 
 	if err := s.wsClient.Subscribe(payload); err != nil {
-		s.mu.Lock()
-		delete(s.registered, requestID)
-		s.mu.Unlock()
+		// 재구독 전송이 실패하면 이전 성공 등록과 그 ws 페이로드를 그대로 둡니다.
+		// 여기서 지우면 이미 살아 있던 스트림이 재연결 replay 에서 사라집니다.
 		return nil, err
+	}
+
+	if hadPrevious && !bytes.Equal(previous.payload, payload) {
+		// 새 페이로드가 ws 에 등록된 뒤에야 이전 페이로드를 해제합니다.
+		// 먼저 해제하면 전송 실패 시 이전 ws 등록을 되돌릴 방법이 없습니다.
+		s.wsClient.Unsubscribe(previous.payload)
+	}
+
+	s.registered[requestID] = userDataStreamRegistration{
+		payload: append([]byte(nil), payload...),
+		filter:  snapshot,
 	}
 
 	return payload, nil
 }
 
 // Unsubscribe 는 해당 id 의 구독을 등록에서 제거하고 서버 구독 해제 요청을 보냅니다.
-// subscriptionID 가 nil 이면 해당 세션의 모든 구독을 해제합니다.
+// subscriptionID 가 nil 이면 해당 세션의 모든 구독을 해제하므로 로컬 등록과 ws 에
+// 등록된 페이로드도 모두 정리합니다.
 func (s *UserDataStreamSubscriber) Unsubscribe(requestID string, subscriptionID *int) error {
 	s.mu.Lock()
-	registration, ok := s.registered[requestID]
-	delete(s.registered, requestID)
-	s.mu.Unlock()
-
-	if ok {
+	var removed []userDataStreamRegistration
+	if subscriptionID == nil {
+		for _, registration := range s.registered {
+			removed = append(removed, registration)
+		}
+		clear(s.registered)
+	} else if registration, ok := s.registered[requestID]; ok {
+		delete(s.registered, requestID)
+		removed = append(removed, registration)
+	}
+	for _, registration := range removed {
 		s.wsClient.Unsubscribe(registration.payload)
 	}
+	s.mu.Unlock()
 
 	payload, err := UserDataStreamUnsubscribePayload(requestID, subscriptionID)
 	if err != nil {
