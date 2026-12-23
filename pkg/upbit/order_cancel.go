@@ -93,7 +93,7 @@ type BatchCancelOrdersRequest struct {
 	Count           int    `json:"count"`            // 취소할 주문의 최대 개수
 	OrderBy         string `json:"order_by"`         // 취소할 주문의 정렬 방식
 	Pairs           string `json:"pairs"`            // 페어(거래쌍) 목록
-	ExcludePairs    string `json:"exclude_pairs"`    // 제외할 페어(거래쌍) 목록
+	ExcludePairs    string `json:"excluded_pairs"`   // 제외할 페어(거래쌍) 목록
 }
 
 // BatchCancelOrdersResponse 주문 일괄 취소 응답
@@ -125,7 +125,7 @@ func (c *Client) BatchCancelOrders(ctx context.Context, req *BatchCancelOrdersRe
 		query["pairs"] = req.Pairs
 	}
 	if req.ExcludePairs != "" {
-		query["exclude_pairs"] = req.ExcludePairs
+		query["excluded_pairs"] = req.ExcludePairs
 	}
 
 	var result BatchCancelOrdersResponse
