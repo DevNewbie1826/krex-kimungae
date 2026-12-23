@@ -148,6 +148,9 @@ func (c *Client) CancelWithdrawal(ctx context.Context, withdrawID string) error 
 }
 
 // WithdrawRequest 는 디지털 자산 출금 요청입니다.
+// WalletType 은 0(현물, spot)이 기본값과 같아 요청 쿼리에 walletType 이 전송되지 않으며,
+// 이 경우 Binance 계정에서 현재 선택된 지갑으로 출금됩니다. 1은 펀딩 지갑으로 전송됩니다.
+// 0(현물)을 명시적으로 전송하려면 필드 형을 바꾸는 논의가 필요합니다(issue #36 참고).
 type WithdrawRequest struct {
 	Coin               string `json:"coin"`               // 자산 코드 (필수)
 	Network            string `json:"network"`            // 네트워크 (필수)
