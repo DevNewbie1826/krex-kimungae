@@ -204,7 +204,7 @@ func NewBaseWsClient(publicUrl string, options ...Option) *BaseWsClient {
 		randFloat64:     rand.Float64,
 		reconnectSignal: make(chan struct{}, 1),
 		subscriptionSet: make(map[string]struct{}),
-		newClientFunc:   gws.NewClient,
+		newClientFunc:   newGWSClient,
 		writeMessageFunc: func(conn *gws.Conn, opcode gws.Opcode, payload []byte) error {
 			return conn.WriteMessage(opcode, payload)
 		},
