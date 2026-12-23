@@ -90,7 +90,10 @@ func (c *BaseWsClient) forgetSubscription(payload []byte) bool {
 	delete(c.subscriptionSet, key)
 	for i, current := range c.subscriptions {
 		if string(current) == key {
-			c.subscriptions = append(c.subscriptions[:i], c.subscriptions[i+1:]...)
+			// Clear the vacated slot so the backing array does not retain the payload.
+			copy(c.subscriptions[i:], c.subscriptions[i+1:])
+			c.subscriptions[len(c.subscriptions)-1] = nil
+			c.subscriptions = c.subscriptions[:len(c.subscriptions)-1]
 			break
 		}
 	}
