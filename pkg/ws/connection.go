@@ -103,6 +103,9 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) (uint64, t
 	}
 
 	if c.clientOptionMutator != nil {
+		if clientOption.RequestHeader == nil {
+			clientOption.RequestHeader = http.Header{}
+		}
 		c.clientOptionMutator(clientOption)
 	}
 
