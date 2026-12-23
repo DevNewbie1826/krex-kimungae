@@ -127,14 +127,31 @@ func (c *BaseWsClient) runWriterLoop() {
 			case replaySubscriptionsOpcode:
 				// Replay is one queue operation, so every subscription precedes
 				// ordinary sends even when the snapshot exceeds queue capacity.
-				for _, stored := range c.snapshotSubscriptions() {
-					payload, ok := c.transformReplayPayload(stored)
+				subs := c.snapshotSubscriptions()
+				outcome := replayOutcome{total: len(subs)}
+				var transformErrs []error
+				for _, stored := range subs {
+					payload, ok, err := c.transformReplayPayload(stored)
+					if err != nil {
+						transformErrs = append(transformErrs, err)
+					}
 					if !ok {
+						outcome.rejected++
 						continue
 					}
 					if !c.writeQueuedMessage(conn, queuedMessage{opcode: gws.OpcodeText, payload: payload}) {
 						break
 					}
+				}
+				if outcome.allRejected() {
+					// Keep the subscriptions pending before invoking callbacks so
+					// they are retried instead of silently dropped.
+					c.rearmReplayIfLive(conn)
+					transformErrs = append(transformErrs, replayAllRejectedError(outcome))
+				}
+				// The writer holds no internal locks while reporting.
+				for _, transformErr := range transformErrs {
+					c.reportError(transformErr)
 				}
 			default:
 				c.writeQueuedMessage(conn, msg)

@@ -33,9 +33,13 @@ type BaseWsClient struct {
 	errorFunc     func(error)
 	handlerFunc   func(*WrappedEvent)
 	lastHeartbeat atomic.Int64
-	isConnected   atomic.Bool
-	sendQueue     chan queuedMessage
-	eventQueue    chan *WrappedEvent
+	// lastPingSent is the clock reading when the most recent ping was
+	// dispatched. A ping is outstanding only while this is newer than
+	// lastHeartbeat, so timeout cannot fire before any ping was sent.
+	lastPingSent atomic.Int64
+	isConnected  atomic.Bool
+	sendQueue    chan queuedMessage
+	eventQueue   chan *WrappedEvent
 
 	connectMu sync.Mutex
 	stateMu   sync.Mutex
@@ -99,12 +103,17 @@ type BaseWsClient struct {
 
 type Option func(*BaseWsClient)
 
+// WithPingInterval sets the ping tick interval in seconds.
 func WithPingInterval(pingInterval int) Option {
 	return func(c *BaseWsClient) {
 		c.pingInterval = pingInterval
 	}
 }
 
+// WithPingTimeout sets the heartbeat timeout in seconds. A timeout is enforced
+// only after at least one ping has been sent since the last observed activity,
+// so a timeout less than or equal to the ping interval still sends a ping
+// before an unresponsive connection is closed.
 func WithPingTimeout(pingTimeout int) Option {
 	return func(c *BaseWsClient) {
 		c.pingTimeout = pingTimeout
@@ -159,7 +168,8 @@ func WithClientOptionMutator(mutator func(*gws.ClientOption)) Option {
 // replaying the original bytes would send an expired credential and the server
 // would reject the request while the client believed it was still subscribed.
 // A payload the hook rejects is skipped, and the error is reported through
-// WithErrorFunc.
+// WithErrorFunc. If every stored subscription is rejected, a summary error is
+// also reported and the replay stays pending for a later retry.
 func WithReplayTransform(transform func(payload []byte) ([]byte, error)) Option {
 	return func(c *BaseWsClient) {
 		c.SetReplayTransform(transform)

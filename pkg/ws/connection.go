@@ -40,10 +40,18 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) (uint64, t
 	}
 
 	var dropped []queuedMessage
+	var staleConn *gws.Conn
+	var reportErr error
 	// Callbacks may send or disconnect; run them after connectMu is released.
 	defer func() {
+		if staleConn != nil {
+			c.closeConn(staleConn)
+		}
 		for _, msg := range dropped {
 			c.dropQueuedMessage(msg)
+		}
+		if reportErr != nil {
+			c.reportError(reportErr)
 		}
 	}()
 
@@ -109,7 +117,7 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) (uint64, t
 	conn, _, err := newClient(&eventWrapper{c: c}, clientOption)
 
 	if err != nil {
-		c.reportError(err)
+		reportErr = err
 		return 0, time.Time{}, err
 	}
 
@@ -124,7 +132,7 @@ func (c *BaseWsClient) connectWithOptionDeadline(ctx context.Context) (uint64, t
 		c.stateMu.Unlock()
 		c.sendMu.Unlock()
 		c.replayMu.Unlock()
-		c.closeConn(conn)
+		staleConn = conn
 		if c.ctx.Err() != nil {
 			return 0, time.Time{}, c.ctx.Err()
 		}

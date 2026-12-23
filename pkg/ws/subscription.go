@@ -1,8 +1,26 @@
 package ws
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/lxzan/gws"
 )
+
+var errReplayAllRejected = errors.New("ws replay rejected all subscriptions")
+
+type replayOutcome struct {
+	total    int
+	rejected int
+}
+
+func (o replayOutcome) allRejected() bool {
+	return o.total > 0 && o.rejected == o.total
+}
+
+func replayAllRejectedError(outcome replayOutcome) error {
+	return fmt.Errorf("%w: %d", errReplayAllRejected, outcome.total)
+}
 
 func (c *BaseWsClient) Subscribe(payload []byte) error {
 	// Serialize the whole operation: without it, call A could register and
@@ -78,40 +96,72 @@ func (c *BaseWsClient) forgetSubscription(payload []byte) bool {
 	return true
 }
 
+// replaySubscriptions replays stored subscriptions and reports transform
+// errors through the error reporter. It preserves the historical nil return for
+// an all-rejected replay while still reporting the summary error; the monitor
+// uses replaySubscriptionsWithOutcome so it can retain replayPending and back
+// off.
 func (c *BaseWsClient) replaySubscriptions() error {
+	outcome, transformErrs, err := c.replaySubscriptionsWithOutcome()
+	for _, transformErr := range transformErrs {
+		c.reportError(transformErr)
+	}
+	if err != nil {
+		if outcome.allRejected() {
+			c.reportError(err)
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// replaySubscriptionsWithOutcome performs a monitor replay and returns the
+// transform errors instead of reporting them, so callers holding replayMu can
+// invoke error callbacks after unlocking. When every stored payload is
+// rejected, it returns a summary error so the replay is not considered done.
+func (c *BaseWsClient) replaySubscriptionsWithOutcome() (replayOutcome, []error, error) {
 	subs := c.snapshotSubscriptions()
+	outcome := replayOutcome{total: len(subs)}
+	var transformErrs []error
 	for _, stored := range subs {
-		payload, ok := c.transformReplayPayload(stored)
+		payload, ok, err := c.transformReplayPayload(stored)
+		if err != nil {
+			transformErrs = append(transformErrs, err)
+		}
 		if !ok {
+			outcome.rejected++
 			continue
 		}
 		if err := c.enqueueSend(gws.OpcodeText, payload); err != nil {
-			return err
+			return outcome, transformErrs, err
 		}
 	}
-
-	return nil
+	if outcome.allRejected() {
+		return outcome, transformErrs, replayAllRejectedError(outcome)
+	}
+	return outcome, transformErrs, nil
 }
 
 // transformReplayPayload runs the configured replay hook and reports whether
 // the payload may be replayed. A rejected payload must not be replayed with
-// stale bytes; the hook's error goes to the error reporter.
-func (c *BaseWsClient) transformReplayPayload(stored []byte) ([]byte, bool) {
+// stale bytes. The hook's error is returned to the caller so it can be
+// reported without holding internal locks.
+func (c *BaseWsClient) transformReplayPayload(stored []byte) ([]byte, bool, error) {
 	transform := c.currentReplayTransform()
 	if transform == nil {
-		return stored, true
+		return stored, true, nil
 	}
 
 	regenerated, err := transform(stored)
 	if err != nil {
-		c.reportError(err)
-		return nil, false
+		return nil, false, err
 	}
 	if len(regenerated) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
 
-	return regenerated, true
+	return regenerated, true, nil
 }
 
 func (c *BaseWsClient) snapshotSubscriptions() [][]byte {
