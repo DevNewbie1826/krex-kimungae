@@ -27,6 +27,11 @@ func shouldMaskHeader(key string) bool {
 
 func shouldMaskQueryKey(key string) bool {
 	lower := strings.ToLower(key)
+	// Binance 서명 요청은 쿼리에 signature=<64 hex> 를 붙입니다. 이 값이 그대로
+	// 남으면 디버그 로그만으로 서명 요청을 재현할 수 있으므로 가립니다.
+	if lower == "signature" {
+		return true
+	}
 	return strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "key")
 }
 
