@@ -65,6 +65,44 @@ func TestRedactedURL_MasksCredentialQueryValues(t *testing.T) {
 	}
 }
 
+// TestRedactedURL_MasksSignaturePreservingQuery 는 Binance 서명 쿼리 파라미터가
+// 대소문자와 무관하게 가려지고, 키 이름·쿼리 순서·다른 파라미터는 그대로인지 확인합니다.
+func TestRedactedURL_MasksSignaturePreservingQuery(t *testing.T) {
+	const signature = "c8db56825ae71d6d79447849e617115f4a920fa2acdcab2b053c4b2838bd6b71"
+
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "lowercase signature",
+			raw:  "https://api.test/api/v3/account?timestamp=1499827319559&recvWindow=5000&signature=" + signature,
+			want: "https://api.test/api/v3/account?timestamp=1499827319559&recvWindow=5000&signature=[redacted]",
+		},
+		{
+			name: "mixed case Signature",
+			raw:  "https://api.test/api/v3/account?symbol=BTCUSDT&Signature=" + signature + "&limit=10",
+			want: "https://api.test/api/v3/account?symbol=BTCUSDT&Signature=[redacted]&limit=10",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u, err := url.Parse(tc.raw)
+			if err != nil {
+				t.Fatalf("url parse failed: %v", err)
+			}
+			got := redactedURL(u)
+			if got != tc.want {
+				t.Fatalf("redacted URL=%q want=%q", got, tc.want)
+			}
+			if strings.Contains(got, signature) {
+				t.Fatalf("signature leaked in redacted URL: %q", got)
+			}
+		})
+	}
+}
+
 func TestRedactedURL_NoQueryOrNil_Passthrough(t *testing.T) {
 	if got := redactedURL(nil); got != "" {
 		t.Fatalf("nil URL should produce empty string, got=%q", got)
