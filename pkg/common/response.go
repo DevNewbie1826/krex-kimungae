@@ -129,6 +129,12 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 		defer putResponseBuf(pooledBuf)
 	}
 
+	if p.ErrorDecoder != nil && isErrorEnvelope(body) {
+		if matched, decodeErr := p.ErrorDecoder(bytes.NewReader(body), res.StatusCode); matched {
+			return decodeErr
+		}
+	}
+
 	if err := json.Unmarshal(body, result); err == nil {
 		return nil
 	}
