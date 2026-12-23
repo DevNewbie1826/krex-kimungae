@@ -39,7 +39,7 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 
 	res, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("API 요청 실패: %w", err)
+		return wrapRequestError(err)
 	}
 
 	// Only drain the response body once it has been fully consumed (reading to
