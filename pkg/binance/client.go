@@ -226,7 +226,7 @@ func decodeCancelReplaceStage[T any](raw json.RawMessage) (*T, *ErrorResponse) {
 func decodeError(r io.Reader, statusCode int) (bool, error) {
 	body, err := io.ReadAll(r)
 	if err != nil {
-		return false, nil
+		return false, fmt.Errorf("응답 본문 읽기 실패: %w", err)
 	}
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 {

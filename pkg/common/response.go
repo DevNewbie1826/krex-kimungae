@@ -78,7 +78,7 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 				bodyReader = bytes.NewReader(body)
 			}
 			matched, decodeErr := p.ErrorDecoder(bodyReader, res.StatusCode)
-			if matched {
+			if matched && decodeErr != nil {
 				// ## 5xx 인데 본문이 거래소 에러 JSON 인 경우
 				//
 				// 그대로 돌려주면 상태 코드가 사라지고 "API 에러: … (코드: X)"
@@ -89,13 +89,15 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 				// 상태 코드가 5xx 라는 사실 자체가 "체결 여부 불명" 의
 				// 근거이므로 문구에 남깁니다. 4xx 는 거래소가 명확히
 				// 거부한 것이라 그대로 둡니다.
-				if res.StatusCode >= 500 {
-					return fmt.Errorf("API 요청 실패 (상태 코드 %d): %w", res.StatusCode, decodeErr)
-				}
-				return decodeErr
+				return newWrappedHTTPError(res.StatusCode, decodeErr)
 			}
+			// 디코더가 매칭하지 못했거나 matched=true 여도 오류가 nil 이면
+			// 응답 본문을 거래소 오류로 해석하지 못한 것입니다. matched=false 로
+			// 돌아온 디코더 오류(본문 읽기 실패 등)는 기존 상태 코드 문구를
+			// 유지한 채 HTTPError.Err 로 보존합니다.
+			return newStatusHTTPError(res.StatusCode, decodeErr)
 		}
-		return fmt.Errorf("API 요청 실패 (상태 코드 %d)", res.StatusCode)
+		return newStatusHTTPError(res.StatusCode, nil)
 	}
 
 	if res.StatusCode == http.StatusNoContent {
@@ -146,10 +148,13 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 			}
 			matched, decodeErr := p.ErrorDecoder(bytes.NewReader(fallbackBody), res.StatusCode)
 			if matched {
-				return decodeErr
+				if decodeErr != nil {
+					return newWrappedHTTPError(res.StatusCode, decodeErr)
+				}
+				return newStatusHTTPError(res.StatusCode, nil)
 			}
 		}
-		return fmt.Errorf("JSON 파싱 실패: %w", err)
+		return newParseHTTPError(res.StatusCode, err)
 	}
 
 	return nil
