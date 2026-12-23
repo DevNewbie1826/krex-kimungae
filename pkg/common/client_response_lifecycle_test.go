@@ -52,7 +52,7 @@ func TestSend_ResponseLifecycle(t *testing.T) {
 		debugEvents string
 	}{
 		{name: "success", status: 200, body: `{"ok":true}`, wantOK: true, plainEvents: "data,eof,eof,close", debugEvents: "data,eof,eof,close"},
-		{name: "empty", status: 200, decoder: true, plainEvents: "eof,eof,close", debugEvents: "eof,eof,close"},
+		{name: "empty", status: 200, decoder: true, wantText: "JSON 파싱 실패:", plainEvents: "eof,decode,eof,close", debugEvents: "eof,decode,eof,close"},
 		{name: "nil result", status: 200, body: `{"ok":true}`, nilResult: true, plainEvents: "close", debugEvents: "data,eof,eof,close"},
 		{name: "no content", status: 204, body: "not json", decoder: true, plainEvents: "close", debugEvents: "data,eof,eof,close"},
 		{name: "status matched early", status: 400, body: "unread", decoder: true, matched: true, wantErr: businessErr, plainEvents: "decode,close", debugEvents: "data,eof,decode,eof,close"},

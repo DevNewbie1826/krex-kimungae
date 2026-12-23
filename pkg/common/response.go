@@ -2,7 +2,6 @@ package common
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -140,9 +139,6 @@ func (p *BaseClient) send(req *http.Request, result any) error {
 	}
 
 	if err := json.NewDecoder(bytes.NewReader(body)).Decode(result); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
 		if p.ErrorDecoder != nil {
 			fallbackBody := body
 			if pooledBuf != nil {

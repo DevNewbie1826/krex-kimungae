@@ -3,7 +3,6 @@ package common_test
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -92,9 +91,7 @@ func TestResponseDecodeMatchesLegacyExchangeResponses(t *testing.T) {
 								}
 							}
 							wantErr := json.NewDecoder(strings.NewReader(doc)).Decode(want)
-							if errors.Is(wantErr, io.EOF) {
-								wantErr = nil
-							} else if wantErr != nil {
+							if wantErr != nil {
 								wantErr = fmt.Errorf("JSON 파싱 실패: %w", wantErr)
 							}
 							var log bytes.Buffer
