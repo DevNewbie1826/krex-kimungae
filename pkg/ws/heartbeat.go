@@ -45,6 +45,17 @@ func (c *BaseWsClient) isHeartbeatTimedOut(now int64, timeout time.Duration) boo
 	return time.Duration(now-last) > timeout
 }
 
+// pingTimedOut reports a heartbeat timeout only when at least one ping has been
+// sent since the last observed activity. A timeout that is not greater than the
+// ping interval otherwise fires on the first tick before any ping goes out.
+func (c *BaseWsClient) pingTimedOut(now int64, timeout time.Duration) bool {
+	if !c.isHeartbeatTimedOut(now, timeout) {
+		return false
+	}
+
+	return c.lastPingSent.Load() > c.lastHeartbeat.Load()
+}
+
 func (c *BaseWsClient) ping() {
 	pingTicker := time.NewTicker(c.pingIntervalDuration())
 	defer pingTicker.Stop()
@@ -63,11 +74,15 @@ func (c *BaseWsClient) ping() {
 				continue
 			}
 
-			if c.isHeartbeatTimedOut(GetNow(), heartbeatTimeout) {
+			if c.pingTimedOut(GetNow(), heartbeatTimeout) {
 				c.transitionDisconnected(conn)
 				continue
 			}
 
+			// Record the ping before invoking a custom ping function: a ping
+			// blocked on the writer lock must still count as outstanding for
+			// the next tick and the monitor backstop.
+			c.lastPingSent.Store(GetNow())
 			if c.pingFunc != nil {
 				if err := c.pingFunc(conn); err != nil {
 					c.reportError(err)

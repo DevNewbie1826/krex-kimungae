@@ -7,6 +7,8 @@ import (
 	"math"
 	"math/rand"
 	"time"
+
+	"github.com/lxzan/gws"
 )
 
 func (c *BaseWsClient) monitorConnection() {
@@ -32,7 +34,7 @@ func (c *BaseWsClient) monitorConnection() {
 
 		// A custom ping can block on the writer lock and stall its own timeout check.
 		if conn := c.currentConn(); conn != nil && c.isConnected.Load() &&
-			c.isHeartbeatTimedOut(GetNow(), c.pingTimeoutDuration()+c.pingIntervalDuration()) {
+			c.pingTimedOut(GetNow(), c.pingTimeoutDuration()+c.pingIntervalDuration()) {
 			c.transitionDisconnected(conn)
 			continue
 		}
@@ -103,8 +105,13 @@ func (c *BaseWsClient) monitorConnection() {
 			continue
 		}
 		replayGen := c.connGen.Load()
-		err := c.replaySubscriptions()
+		_, transformErrs, err := c.replaySubscriptionsWithOutcome()
 		c.replayMu.Unlock()
+		// Report replay transform errors after replayMu is released so an error
+		// callback can call Disconnect without deadlocking.
+		for _, transformErr := range transformErrs {
+			c.reportError(transformErr)
+		}
 		if err != nil {
 			if errors.Is(err, ErrStopped) {
 				return
@@ -150,6 +157,22 @@ func (c *BaseWsClient) clearReplayPendingIfLive(replayGen uint64) {
 
 	if c.connGen.Load() == replayGen && c.isConnected.Load() && c.currentConn() != nil {
 		c.replayPending.Store(false)
+	}
+}
+
+// rearmReplayIfLive marks replay pending again when an all-rejected replay
+// ran on the still-live replacement connection, waking the monitor to retry
+// with its backoff. replayMu keeps the check and store atomic with
+// transitionDisconnected and manual Disconnect, so a disconnect landing during
+// the replay is not overwritten.
+func (c *BaseWsClient) rearmReplayIfLive(conn *gws.Conn) {
+	c.replayMu.Lock()
+	defer c.replayMu.Unlock()
+
+	if conn != nil && c.reconnectEnabled.Load() && c.ctx.Err() == nil &&
+		c.isConnected.Load() && c.currentConn() == conn {
+		c.replayPending.Store(true)
+		c.signalReconnect()
 	}
 }
 
