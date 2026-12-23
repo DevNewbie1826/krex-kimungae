@@ -40,14 +40,13 @@ type ListWithdrawalsRequest struct {
 
 // ListWithdrawals 는 출금 내역을 조회합니다. (GET /sapi/v1/capital/withdraw/history)
 // 요청 가중치(UID): 18000 — 호출 빈도를 낮게 유지하세요.
+// withdraw/history 문서에는 txId 필터가 없으므로 TxID/WithdrawOrderID 는 응답 레코드를
+// 클라이언트에서 대조해 걸러냅니다. (WithdrawOrderID 는 문서 파라미터로도 전송합니다.)
 func (c *Client) ListWithdrawals(ctx context.Context, req *ListWithdrawalsRequest) ([]Withdraw, error) {
 	query := map[string]any{}
 	if req != nil {
 		if req.Coin != "" {
 			query["coin"] = req.Coin
-		}
-		if req.TxID != "" {
-			query["txId"] = req.TxID
 		}
 		if req.WithdrawOrderID != "" {
 			query["withdrawOrderId"] = req.WithdrawOrderID
@@ -74,7 +73,29 @@ func (c *Client) ListWithdrawals(ctx context.Context, req *ListWithdrawalsReques
 		return nil, err
 	}
 
+	if req != nil && (req.TxID != "" || req.WithdrawOrderID != "") {
+		filtered := withdrawals[:0]
+		for _, w := range withdrawals {
+			if matchesWithdrawal(w, req.TxID, req.WithdrawOrderID) {
+				filtered = append(filtered, w)
+			}
+		}
+		withdrawals = filtered
+	}
+
 	return withdrawals, nil
+}
+
+// matchesWithdrawal 은 출금 레코드가 지정된 TxID/WithdrawOrderID 필터와 일치하는지 확인합니다.
+// 지정하지 않은 필터는 검사하지 않습니다.
+func matchesWithdrawal(w Withdraw, txID, withdrawOrderID string) bool {
+	if txID != "" && w.TxID != txID {
+		return false
+	}
+	if withdrawOrderID != "" && w.WithdrawOrderID != withdrawOrderID {
+		return false
+	}
+	return true
 }
 
 // GetWithdrawalRequest 는 단일 출금 내역 조회 요청입니다.
@@ -82,12 +103,18 @@ type GetWithdrawalRequest struct {
 	Coin            string `json:"coin"`            // 자산 코드 (필수)
 	TxID            string `json:"txId"`            // 트랜잭션 ID (선택)
 	WithdrawOrderID string `json:"withdrawOrderId"` // 클라이언트 출금 ID (선택)
-	Limit           int    `json:"limit"`           // 조회 개수 상한 (기본 100)
+	Limit           int    `json:"limit"`           // 조회 개수 상한 (생략 시 문서 최대 1000)
 }
 
 // GetWithdrawal 는 출금 내역 1건을 조회합니다.
 // Binance 에는 UUID 단위 조회 엔드포인트가 없어, txId/withdrawOrderId 로 필터링한
-// 목록의 첫 항목을 반환합니다. 결과가 0건이면 ErrNotFound 를 반환합니다.
+// 목록에서 요청 조건과 일치하는 항목을 반환합니다. Limit 을 지정하지 않으면 문서의
+// 최대값인 1000건을 조회하고, 지정하면 그 값을 그대로 사용합니다. startTime/endTime 을
+// 지정하지 않으므로 문서상 기본 조회 기간은 최근 90일입니다.
+// 결과가 0건이거나 일치하는 항목이 없으면 ErrNotFound 를 감싼 오류를 반환합니다.
+// 이 오류는 조회한 범위(기간: 기본 최근 90일, limit) 안에서 요청과 일치하는 출금 기록을
+// 찾지 못했다는 뜻이며, 출금이 없었다는 뜻이 아닙니다. 호출 측은 더 넓은 기간/조건으로
+// 확인한 뒤 판단해야 합니다.
 func (c *Client) GetWithdrawal(ctx context.Context, req *GetWithdrawalRequest) (*Withdraw, error) {
 	if req == nil || req.Coin == "" {
 		return nil, errMissing("coin")
@@ -95,7 +122,7 @@ func (c *Client) GetWithdrawal(ctx context.Context, req *GetWithdrawalRequest) (
 
 	limit := req.Limit
 	if limit <= 0 {
-		limit = 100
+		limit = 1000
 	}
 
 	withdrawals, err := c.ListWithdrawals(ctx, &ListWithdrawalsRequest{
@@ -107,12 +134,15 @@ func (c *Client) GetWithdrawal(ctx context.Context, req *GetWithdrawalRequest) (
 	if err != nil {
 		return nil, err
 	}
-	if len(withdrawals) == 0 {
-		return nil, errNotFoundf("출금 내역이 없습니다 (coin=%s, txId=%s, withdrawOrderId=%s)",
-			req.Coin, req.TxID, req.WithdrawOrderID)
+	// 서버가 필터를 무시하고 다른 출금을 돌려줄 수 있으므로 요청 조건과 직접 대조합니다.
+	for i := range withdrawals {
+		if matchesWithdrawal(withdrawals[i], req.TxID, req.WithdrawOrderID) {
+			return &withdrawals[i], nil
+		}
 	}
 
-	return &withdrawals[0], nil
+	return nil, errNotFoundf("조회한 범위(기간: 기본 최근 90일, limit=%d) 안에서 요청과 일치하는 출금 기록을 찾지 못했습니다 (coin=%s, txId=%s, withdrawOrderId=%s). 출금이 없었다는 뜻은 아닙니다 — 더 넓은 기간/조건으로 확인하세요",
+		limit, req.Coin, req.TxID, req.WithdrawOrderID)
 }
 
 // WithdrawalAddress 는 출금 허용 주소입니다. (GET /sapi/v1/capital/withdraw/address/list)
