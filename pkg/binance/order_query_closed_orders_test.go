@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -159,7 +160,7 @@ func assertOrdersEqual(t *testing.T, got, want []Order) {
 			len(got), formatOrderIDs(closedOrderIDs(got)), len(want), formatOrderIDs(closedOrderIDs(want)))
 	}
 	for i := range want {
-		if got[i] != want[i] {
+		if !reflect.DeepEqual(got[i], want[i]) {
 			t.Fatalf("order[%d] = {id=%d time=%d status=%s}, want {id=%d time=%d status=%s} (got ids=%s, want ids=%s)",
 				i, got[i].OrderID, got[i].Time, got[i].Status,
 				want[i].OrderID, want[i].Time, want[i].Status,
