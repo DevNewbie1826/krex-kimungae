@@ -34,6 +34,9 @@ type Network struct {
 	DepositMinimumQuantity  string `json:"deposit_minimum_quantity"`  // 최소 입금량
 	WithdrawFeeQuantity     string `json:"withdraw_fee_quantity"`     // 출금 수수료
 	WithdrawMinimumQuantity string `json:"withdraw_minimum_quantity"` // 최소 출금량
+	WithdrawRate            string `json:"withdraw_rate"`             // 정률 수수료율 (금액 기준 수수료면 null → 빈 문자열)
+	WithdrawFeeMin          string `json:"withdraw_fee_min"`          // 정률 수수료 최소 금액 (없으면 null → 빈 문자열)
+	WithdrawFeeMax          string `json:"withdraw_fee_max"`          // 정률 수수료 최대 금액 (없으면 null → 빈 문자열)
 }
 
 // FeeInfo 수수료 정보
@@ -46,10 +49,10 @@ type FeeInfo struct {
 // GetDepositWithdrawFeeResponse 입출금 수수료 조회 응답
 type GetDepositWithdrawFeeResponse []FeeInfo
 
-// GetDepositWithdrawFee 입출금 수수료 조회 (GET /fee/inout/{currency})
+// GetDepositWithdrawFee 입출금 수수료 조회 (GET /v2/fee/inout/{currency})
 func (c *Client) GetDepositWithdrawFee(ctx context.Context, currency string) (GetDepositWithdrawFeeResponse, error) {
 	var result GetDepositWithdrawFeeResponse
-	err := c.DoQuery(ctx, http.MethodGet, false, "/v1/fee/inout/"+currency, nil, &result)
+	err := c.DoQuery(ctx, http.MethodGet, false, "/v2/fee/inout/"+currency, nil, &result)
 	return result, err
 }
 
