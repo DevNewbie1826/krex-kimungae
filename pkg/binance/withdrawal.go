@@ -178,9 +178,10 @@ func (c *Client) CancelWithdrawal(ctx context.Context, withdrawID string) error 
 }
 
 // WithdrawRequest 는 디지털 자산 출금 요청입니다.
-// WalletType 은 0(현물, spot)이 기본값과 같아 요청 쿼리에 walletType 이 전송되지 않으며,
-// 이 경우 Binance 계정에서 현재 선택된 지갑으로 출금됩니다. 1은 펀딩 지갑으로 전송됩니다.
-// 0(현물)을 명시적으로 전송하려면 필드 형을 바꾸는 논의가 필요합니다(issue #36 참고).
+// WalletType 이 nil 이면 요청 쿼리에 walletType 이 전송되지 않으며,
+// 이 경우 Binance 계정에서 현재 선택된 지갑으로 출금됩니다.
+// 0(현물, spot)을 지정하면 walletType=0 이 명시적으로 전송되고,
+// 1(펀딩)을 지정하면 walletType=1 이 전송됩니다.
 type WithdrawRequest struct {
 	Coin               string `json:"coin"`               // 자산 코드 (필수)
 	Network            string `json:"network"`            // 네트워크 (필수)
@@ -190,7 +191,7 @@ type WithdrawRequest struct {
 	WithdrawOrderID    string `json:"withdrawOrderId"`    // 클라이언트 출금 ID
 	Name               string `json:"name"`               // 주소 별칭
 	TransactionFeeFlag bool   `json:"transactionFeeFlag"` // 수수료를 수신자 부담으로 할지 여부
-	WalletType         int    `json:"walletType"`         // 0: 현물, 1: 펀딩
+	WalletType         *int   `json:"walletType"`         // nil: 생략(현재 선택된 지갑), 0: 현물, 1: 펀딩
 }
 
 // WithdrawResponse 는 출금 요청 응답입니다.
@@ -235,8 +236,8 @@ func (c *Client) Withdraw(ctx context.Context, req *WithdrawRequest) (*WithdrawR
 	if req.TransactionFeeFlag {
 		query["transactionFeeFlag"] = true
 	}
-	if req.WalletType != 0 {
-		query["walletType"] = req.WalletType
+	if req.WalletType != nil {
+		query["walletType"] = *req.WalletType
 	}
 
 	var response WithdrawResponse
