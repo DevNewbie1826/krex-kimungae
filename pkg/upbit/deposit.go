@@ -15,17 +15,19 @@ type GetDepositRequest struct {
 
 // GetDepositResponse 개별 입금 조회 응답
 type GetDepositResponse struct {
-	Type            string `json:"type"`             // 입금 종류
-	Uuid            string `json:"uuid"`             // 입금의 UUID
-	Currency        string `json:"currency"`         // 통화 코드
-	NetType         string `json:"net_type"`         // 입금 네트워크 유형
-	Txid            string `json:"txid"`             // 입금 트랜잭션 ID
-	State           string `json:"state"`            // 입금 처리 상태
-	CreatedAt       string `json:"created_at"`       // 입금 요청 시각 (KST)
-	DoneAt          string `json:"done_at"`          // 입금 완료 시각 (KST)
-	Amount          string `json:"amount"`           // 입금 금액
-	Fee             string `json:"fee"`              // 입금 수수료
-	TransactionType string `json:"transaction_type"` // 입금 유형
+	Type            string  `json:"type"`             // 입금 종류
+	Uuid            string  `json:"uuid"`             // 입금의 UUID
+	Currency        string  `json:"currency"`         // 통화 코드
+	NetType         string  `json:"net_type"`         // 입금 네트워크 유형
+	Txid            string  `json:"txid"`             // 입금 트랜잭션 ID
+	State           string  `json:"state"`            // 입금 처리 상태
+	CreatedAt       string  `json:"created_at"`       // 입금 요청 시각 (KST)
+	DoneAt          string  `json:"done_at"`          // 입금 완료 시각 (KST)
+	Amount          string  `json:"amount"`           // 입금 금액
+	Fee             string  `json:"fee"`              // 입금 수수료
+	TransactionType string  `json:"transaction_type"` // 입금 유형
+	StateReason     *string `json:"state_reason"`     // 입금 대기 사유
+	RequiredAction  *string `json:"required_action"`  // 필요한 조치
 }
 
 // GetDeposit 개별 입금 조회 (GET /deposit)
@@ -68,17 +70,19 @@ type ListDepositsRequest struct {
 
 // Deposit 입금 정보
 type Deposit struct {
-	Type            string `json:"type"`             // 입금 종류
-	Uuid            string `json:"uuid"`             // 입금의 UUID
-	Currency        string `json:"currency"`         // 통화 코드
-	NetType         string `json:"net_type"`         // 입금 네트워크 유형
-	Txid            string `json:"txid"`             // 입금 트랜잭션 ID
-	State           string `json:"state"`            // 입금 처리 상태
-	CreatedAt       string `json:"created_at"`       // 입금 요청 시각 (KST)
-	DoneAt          string `json:"done_at"`          // 입금 완료 시각 (KST)
-	Amount          string `json:"amount"`           // 입금 금액
-	Fee             string `json:"fee"`              // 입금 수수료
-	TransactionType string `json:"transaction_type"` // 입금 유형
+	Type            string  `json:"type"`             // 입금 종류
+	Uuid            string  `json:"uuid"`             // 입금의 UUID
+	Currency        string  `json:"currency"`         // 통화 코드
+	NetType         string  `json:"net_type"`         // 입금 네트워크 유형
+	Txid            string  `json:"txid"`             // 입금 트랜잭션 ID
+	State           string  `json:"state"`            // 입금 처리 상태
+	CreatedAt       string  `json:"created_at"`       // 입금 요청 시각 (KST)
+	DoneAt          string  `json:"done_at"`          // 입금 완료 시각 (KST)
+	Amount          string  `json:"amount"`           // 입금 금액
+	Fee             string  `json:"fee"`              // 입금 수수료
+	TransactionType string  `json:"transaction_type"` // 입금 유형
+	StateReason     *string `json:"state_reason"`     // 입금 대기 사유
+	RequiredAction  *string `json:"required_action"`  // 필요한 조치
 }
 
 // ListDeposits 입금 목록 조회 (GET /deposits)
@@ -189,6 +193,8 @@ type CreateDepositAddressResponse struct {
 	NetType          string `json:"net_type"`          // 입금 네트워크 유형
 	DepositAddress   string `json:"deposit_address"`   // 입금 주소
 	SecondaryAddress string `json:"secondary_address"` // 2차 출금 주소
+	Success          bool   `json:"success"`           // 주소 생성 요청 접수 성공 여부
+	Message          string `json:"message"`           // 주소 생성 요청 접수 메시지
 }
 
 // CreateDepositAddress 입금 주소 생성 요청 (POST /deposits/generate_coin_address)

@@ -25,6 +25,7 @@ type WithdrawKrwResponse struct {
 	Fee             string `json:"fee"`              // 출금 수수료
 	TransactionType string `json:"transaction_type"` // 출금 유형
 	IsCancelable    bool   `json:"is_cancelable"`    // 출금 취소 가능 여부
+	NetType         string `json:"net_type"`         // 출금 네트워크 유형
 }
 
 // WithdrawKrw 원화 출금 (POST /withdraws/krw)
