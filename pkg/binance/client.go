@@ -173,11 +173,54 @@ type CancelReplaceError struct {
 	NewOrderResult   string            `json:"newOrderResult"`
 	CancelResponse   *Order            `json:"cancelResponse"`
 	NewOrderResponse *NewOrderResponse `json:"newOrderResponse"`
+	// CancelError 는 취소 단계가 {"code":...,"msg":...} 오류로 실패했을 때의 응답입니다.
+	// 성공했거나 응답이 없으면 nil 입니다.
+	CancelError *ErrorResponse `json:"cancelError,omitempty"`
+	// NewOrderError 는 새 주문 단계가 {"code":...,"msg":...} 오류로 실패했을 때의 응답입니다.
+	// 성공했거나 응답이 없으면 nil 입니다.
+	NewOrderError *ErrorResponse `json:"newOrderError,omitempty"`
 }
 
 func (e CancelReplaceError) Error() string {
 	return fmt.Sprintf("cancelReplace 실패: cancel=%s newOrder=%s (%s, 코드: %d)",
 		e.CancelResult, e.NewOrderResult, e.Msg, e.Code)
+}
+
+// Unwrap 은 같은 Code/Msg 를 가진 ErrorResponse 를 반환합니다.
+// 기존 호출자가 errors.As(err, &ErrorResponse) 나 IsCode 로 검사해도 잡히게 합니다.
+func (e CancelReplaceError) Unwrap() error {
+	return ErrorResponse{Code: e.Code, Msg: e.Msg}
+}
+
+// cancelReplaceResults 는 cancelReplace 부분 실패 응답의 단계별 결과입니다.
+// Binance 는 이 필드들을 `data` 아래에 중첩해 보내지만, 최상위에 두는 형식도 있습니다.
+// 단계별 응답은 주문 객체일 수도 있고 {"code":...,"msg":...} 오류 객체일 수도 있어
+// 원문을 보존한 뒤 decodeCancelReplaceStage 로 구분합니다.
+type cancelReplaceResults struct {
+	CancelResult     string          `json:"cancelResult"`
+	NewOrderResult   string          `json:"newOrderResult"`
+	CancelResponse   json.RawMessage `json:"cancelResponse"`
+	NewOrderResponse json.RawMessage `json:"newOrderResponse"`
+}
+
+// decodeCancelReplaceStage 는 단계별 응답을 해석합니다.
+// {"code":...,"msg":...} 오류 객체면 주문 응답은 nil 로 두고 ErrorResponse 로 돌려줍니다.
+func decodeCancelReplaceStage[T any](raw json.RawMessage) (*T, *ErrorResponse) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+
+	var errResp ErrorResponse
+	if json.Unmarshal(trimmed, &errResp) == nil && (errResp.Code != 0 || strings.TrimSpace(errResp.Msg) != "") {
+		return nil, &errResp
+	}
+
+	var response T
+	if json.Unmarshal(trimmed, &response) != nil {
+		return nil, nil
+	}
+	return &response, nil
 }
 
 func decodeError(r io.Reader, statusCode int) (bool, error) {
@@ -190,9 +233,34 @@ func decodeError(r io.Reader, statusCode int) (bool, error) {
 		return false, nil
 	}
 
-	var replace CancelReplaceError
-	if json.Unmarshal(body, &replace) == nil && replace.CancelResult != "" {
-		return true, replace
+	// Binance 는 cancelReplace 부분 실패 결과를 `data` 아래에 중첩해 보내지만,
+	// 최상위에 두는 형식도 있어 둘 다 읽어 공개 CancelReplaceError 로 옮깁니다.
+	var envelope struct {
+		Code int                   `json:"code"`
+		Msg  string                `json:"msg"`
+		Data *cancelReplaceResults `json:"data"`
+	}
+	if json.Unmarshal(body, &envelope) == nil {
+		results := cancelReplaceResults{}
+		if envelope.Data != nil {
+			results = *envelope.Data
+		} else if json.Unmarshal(body, &results) != nil {
+			results = cancelReplaceResults{}
+		}
+		if results.CancelResult != "" || results.NewOrderResult != "" {
+			cancelResponse, cancelErr := decodeCancelReplaceStage[Order](results.CancelResponse)
+			newOrderResponse, newOrderErr := decodeCancelReplaceStage[NewOrderResponse](results.NewOrderResponse)
+			return true, CancelReplaceError{
+				Code:             envelope.Code,
+				Msg:              envelope.Msg,
+				CancelResult:     results.CancelResult,
+				NewOrderResult:   results.NewOrderResult,
+				CancelResponse:   cancelResponse,
+				NewOrderResponse: newOrderResponse,
+				CancelError:      cancelErr,
+				NewOrderError:    newOrderErr,
+			}
+		}
 	}
 
 	var errResp ErrorResponse

@@ -91,6 +91,7 @@ type NewOrderResponse struct {
 
 // NewOrder 는 주문을 생성합니다. (POST /api/v3/order)
 // 요청 가중치: 1. 주문과 출금은 자동 재시도하지 않습니다.
+// 2xx 응답에서 난 파싱 오류는 거절이 아니라 '모름'입니다. 주문이나 출금을 다시 넣기 전에 조회로 확인해 주세요.
 func (c *Client) NewOrder(ctx context.Context, req *NewOrderRequest) (*NewOrderResponse, error) {
 	if err := validateNewOrder(req); err != nil {
 		return nil, err
