@@ -2,6 +2,7 @@ package binance
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/DevNewbie1826/krex/pkg/ws"
@@ -83,10 +84,10 @@ func MarketStreamURL(streams []string, combined bool) string {
 	}
 
 	if !combined {
-		return StreamBaseURL + "/ws/" + streams[0]
+		return StreamBaseURL + "/ws/" + escapeStreamPath(streams[0])
 	}
 
-	return StreamBaseURL + "/stream?streams=" + strings.Join(streams, "/")
+	return StreamBaseURL + "/stream?streams=" + escapeStreamPath(streams...)
 }
 
 // MarketStreamURLWithBase 는 엔드포인트를 직접 지정해 스트림 URL 을 만듭니다(테스트넷 등).
@@ -96,10 +97,18 @@ func MarketStreamURLWithBase(baseURL string, streams []string, combined bool) st
 		return baseURL
 	}
 	if !combined {
-		return baseURL + "/ws/" + streams[0]
+		return baseURL + "/ws/" + escapeStreamPath(streams[0])
 	}
 
-	return baseURL + "/stream?streams=" + strings.Join(streams, "/")
+	return baseURL + "/stream?streams=" + escapeStreamPath(streams...)
+}
+
+// escapeStreamPath 는 스트림 이름을 URL 경로 규칙으로 이스케이프합니다.
+// '@' 와 '/' 구분자는 유지하고 비ASCII 문자는 %XX 로 인코딩합니다.
+// 전체 시장 스트림 이름의 '!' 는 기존 ASCII 출력을 그대로 유지하도록 되돌립니다.
+func escapeStreamPath(streams ...string) string {
+	escaped := (&url.URL{Path: "/" + strings.Join(streams, "/")}).EscapedPath()
+	return strings.ReplaceAll(escaped[1:], "%21", "!")
 }
 
 // SubscribePayload 는 SUBSCRIBE 요청 JSON 을 만듭니다. (ws.Subscribe 로 전송)
