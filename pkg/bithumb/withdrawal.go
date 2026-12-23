@@ -200,17 +200,31 @@ type WithdrawDigitalAssetResponse struct {
 // WithdrawDigitalAsset 가상 자산 출금하기 (POST /withdraws/coin)
 func (c *Client) WithdrawDigitalAsset(ctx context.Context, req WithdrawDigitalAssetRequest) (*WithdrawDigitalAssetResponse, error) {
 	params := map[string]any{
-		"currency":              req.Currency,
-		"net_type":              req.NetType,
-		"amount":                req.Amount,
-		"address":               req.Address,
-		"secondary_address":     req.SecondaryAddress,
-		"exchange_name":         req.ExchangeName,
-		"receiver_type":         req.ReceiverType,
-		"receiver_ko_name":      req.ReceiverKoName,
-		"receiver_en_name":      req.ReceiverEnName,
-		"receiver_corp_ko_name": req.ReceiverCorpKoName,
-		"receiver_corp_en_name": req.ReceiverCorpEnName,
+		"currency": req.Currency,
+		"net_type": req.NetType,
+		"amount":   req.Amount,
+		"address":  req.Address,
+	}
+	if req.SecondaryAddress != "" {
+		params["secondary_address"] = req.SecondaryAddress
+	}
+	if req.ExchangeName != "" {
+		params["exchange_name"] = req.ExchangeName
+	}
+	if req.ReceiverType != "" {
+		params["receiver_type"] = req.ReceiverType
+	}
+	if req.ReceiverKoName != "" {
+		params["receiver_ko_name"] = req.ReceiverKoName
+	}
+	if req.ReceiverEnName != "" {
+		params["receiver_en_name"] = req.ReceiverEnName
+	}
+	if req.ReceiverCorpKoName != "" {
+		params["receiver_corp_ko_name"] = req.ReceiverCorpKoName
+	}
+	if req.ReceiverCorpEnName != "" {
+		params["receiver_corp_en_name"] = req.ReceiverCorpEnName
 	}
 
 	var result WithdrawDigitalAssetResponse
